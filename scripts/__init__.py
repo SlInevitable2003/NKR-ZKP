@@ -1,1 +1,0 @@
-"""NKR-ZKP script package."""
