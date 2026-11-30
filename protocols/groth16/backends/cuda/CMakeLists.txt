@@ -17,6 +17,8 @@ if(NKR_ZKP_GROTH16_BUILD_LEGACY_TESTS)
     foreach(test_source ${LEGACY_CUDA_TESTS})
         get_filename_component(test_name ${test_source} NAME_WE)
         add_executable(cuda-${test_name} ${test_source})
+        target_compile_options(cuda-${test_name} PRIVATE
+            $<$<COMPILE_LANGUAGE:CUDA>:-O2 --extended-lambda -lineinfo>)
         target_link_libraries(cuda-${test_name} PRIVATE nkr_groth16_cuda)
     endforeach()
 endif()

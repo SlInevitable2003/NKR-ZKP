@@ -7,9 +7,10 @@
 #include "libff/algebra/scalar_multiplication/multiexp.hpp"
 
 #include <omp.h>
-using namespace std;
 
 #include "api.h"
+
+using namespace std;
 using namespace alt_bn128;
 typedef libsnark::default_r1cs_ppzksnark_pp ppT;
 
