@@ -10,6 +10,10 @@ compile_commands.json
 /target/
 **/target/
 
+# Python bytecode
+__pycache__/
+*.py[cod]
+
 # Generated accelerator artifacts
 *.bin
 *.fatbin
