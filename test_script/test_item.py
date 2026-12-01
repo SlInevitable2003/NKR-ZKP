@@ -45,9 +45,13 @@ def gen_cmds() -> list[str]:
             for p in ("groth16", "plonk") for c in CIRCUITS]
 
 
-def setup_cmds() -> list[str]:
-    return [f"{BINS[p]}/{p}-setup --profile --backend cpu {CIRCUITS[c][1]}.bin"
-            for p in ("groth16", "plonk") for c in CIRCUITS]
+def setup_cmds(backends: list[str]) -> list[str]:
+    accel = next((b for b in backends if b != "cpu"), "cpu")
+    cmds = [f"{BINS['groth16']}/groth16-setup --profile --backend {accel} {CIRCUITS[c][1]}.bin"
+            for c in CIRCUITS]
+    cmds += [f"{BINS['plonk']}/plonk-setup --profile --backend cpu {CIRCUITS[c][1]}.bin"
+             for c in CIRCUITS]
+    return cmds
 
 
 def case_cmds(protocol: str, circuit: str, backend: str) -> list[tuple[str, str]]:
@@ -71,4 +75,4 @@ def build_item_2_1(host: str) -> TestItem:
     ]
     return TestItem("2.1", "零知识证明硬件加速器支持的算法种类",
                     "Groth16/Plonk/zkSTARK 多协议支持",
-                    gen_cmds() + setup_cmds(), cases)
+                    gen_cmds() + setup_cmds(backends), cases)
