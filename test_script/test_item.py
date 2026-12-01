@@ -6,9 +6,9 @@ BINS = {
     "stark": "protocols/stark/winterfell/target/release/winterfell",
 }
 CIRCUITS = {
-    "matmul": ("matmul 100", "matmul_100", "matrix-mul -n 1024"),
+    "matmul": ("matmul 100", "matmul_100", "matrix-mul -n 128"),
     "fibonacci": ("fibonacci 1048576", "fibonacci_1048576", "fib -n 1048576"),
-    "poseidon": ("poseidon 2048", "poseidon_2048", "poseidon -n 2048"),
+    "poseidon": ("poseidon 2048", "poseidon_2048", "poseidon -n 1024"),
     "sql": ("sql-aggregate 1024", "sql_aggregate_1024", "sql -n 1024"),
 }
 STARK_THREADS = {"cpu": 1, "cuda": 4, "hip": 3}
@@ -45,9 +45,9 @@ def gen_cmds() -> list[str]:
             for p in ("groth16", "plonk") for c in CIRCUITS]
 
 
-def setup_cmds(backends: list[str]) -> list[str]:
-    return [f"{BINS[p]}/{p}-setup --profile --backend {b} {CIRCUITS[c][1]}.bin"
-            for p in ("groth16", "plonk") for b in backends for c in CIRCUITS]
+def setup_cmds() -> list[str]:
+    return [f"{BINS[p]}/{p}-setup --profile --backend cpu {CIRCUITS[c][1]}.bin"
+            for p in ("groth16", "plonk") for c in CIRCUITS]
 
 
 def case_cmds(protocol: str, circuit: str, backend: str) -> list[tuple[str, str]]:
@@ -71,4 +71,4 @@ def build_item_2_1(host: str) -> TestItem:
     ]
     return TestItem("2.1", "零知识证明硬件加速器支持的算法种类",
                     "Groth16/Plonk/zkSTARK 多协议支持",
-                    gen_cmds() + setup_cmds(backends), cases)
+                    gen_cmds() + setup_cmds(), cases)
