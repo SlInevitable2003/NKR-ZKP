@@ -4,11 +4,15 @@
 ``rocm-smi``（HIP/DCU），记录计算单元（SM）利用率，最后取峰值。
 
 按需求只测计算单元占用率，不测显存带宽/显存容量；只报峰值。
+
+设备选择交给运行环境：跟随 ``CUDA_VISIBLE_DEVICES`` / ``ROCR_VISIBLE_DEVICES``
+（例如 SLURM ``--gpus=1`` 会通过该变量分配具体卡），不硬编码卡号。
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -20,6 +24,12 @@ from pathlib import Path
 _CUDA_CMD = ["nvidia-smi", "-i", "{device}",
              "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]
 _HIP_CMD = ["rocm-smi", "-d", "{device}", "--showuse", "--csv"]
+
+
+def _device_index(backend: str) -> int:
+    var = "CUDA_VISIBLE_DEVICES" if backend == "cuda" else "ROCR_VISIBLE_DEVICES"
+    first = os.environ.get(var, "").split(",")[0].strip()
+    return int(first) if first.isdigit() else 0
 
 
 def _parse_float(token: str) -> float | None:
@@ -63,7 +73,8 @@ def _hip_query(device: int) -> float | None:
 QUERIES = {"cuda": _cuda_query, "hip": _hip_query}
 
 
-def sample_loop(backend: str, device: int, interval_ms: float) -> None:
+def sample_loop(backend: str, interval_ms: float) -> None:
+    device = _device_index(backend)
     query = QUERIES[backend]
     period = interval_ms / 1000.0
     while True:
@@ -75,7 +86,6 @@ def sample_loop(backend: str, device: int, interval_ms: float) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="device utilization sampler")
     parser.add_argument("--backend", required=True, choices=["cuda", "hip"])
-    parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--interval-ms", type=float, default=100.0)
     args = parser.parse_args(argv)
 
@@ -83,16 +93,15 @@ def main(argv: list[str] | None = None) -> int:
     if shutil.which(tool) is None:
         print("NA", flush=True)
         return 2
-    sample_loop(args.backend, args.device, args.interval_ms)
+    sample_loop(args.backend, args.interval_ms)
     return 0
 
 
 class DeviceMonitor:
     """在被测命令前后启动/停止采样子进程，返回峰值计算单元利用率。"""
 
-    def __init__(self, backend: str, device: int = 0, interval_ms: float = 100.0):
+    def __init__(self, backend: str, interval_ms: float = 100.0):
         self.backend = backend
-        self.device = device
         self.interval_ms = interval_ms
         self.proc: subprocess.Popen | None = None
 
@@ -101,7 +110,6 @@ class DeviceMonitor:
         self.proc = subprocess.Popen(
             [sys.executable, str(worker),
              "--backend", self.backend,
-             "--device", str(self.device),
              "--interval-ms", str(self.interval_ms)],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
 

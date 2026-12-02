@@ -123,15 +123,13 @@ def gen_cmds_2_2() -> list[str]:
 
 def setup_cmds_2_2(backends: list[str]) -> list[str]:
     accel = next((b for b in backends if b != "cpu"), "cpu")
-    pin = "CUDA_VISIBLE_DEVICES=0 " if accel == "cuda" else (
-        "ROCR_VISIBLE_DEVICES=0 " if accel == "hip" else "")
     cmds = []
     for circuit in CIRCUIT_SPECS:
         densities = ["full"] if circuit == "fibonacci" else DENSITIES
         for scale in SCALES:
             full = stem(circuit, scale, "full")
             # PK/VK 与密度无关，只 setup full 一次
-            cmds.append(f"{pin}{G16}/groth16-setup --profile --backend {accel} {full}.bin")
+            cmds.append(f"{G16}/groth16-setup --profile --backend {accel} {full}.bin")
             for density in densities:
                 if density == "full":
                     continue
@@ -142,11 +140,9 @@ def setup_cmds_2_2(backends: list[str]) -> list[str]:
 
 
 def case_cmds_2_2(circuit: str, scale: int, density: str, backend: str) -> list[tuple[str, str]]:
-    pin = "CUDA_VISIBLE_DEVICES=0 " if backend == "cuda" else (
-        "ROCR_VISIBLE_DEVICES=0 " if backend == "hip" else "")
     s = stem(circuit, scale, density)
     return [
-        (f"{pin}{G16}/groth16-prove --profile --backend {backend} {s}.bin", "prove"),
+        (f"{G16}/groth16-prove --profile --backend {backend} {s}.bin", "prove"),
         (f"{G16}/groth16-verify --profile {s}.bin", "verify"),
     ]
 
