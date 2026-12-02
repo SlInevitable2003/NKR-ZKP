@@ -3,7 +3,7 @@ import subprocess
 from pathlib import Path
 
 from test_script.report import Report
-from test_script.test_item import build_item_2_1
+from test_script.test_item import build_item_2_1, build_item_2_2
 
 
 print("国家重点研发计划重点专项课题测试")
@@ -45,6 +45,28 @@ def run_2_1(host: str):
     print(f"[report] {path}")
 
 
+def run_2_2(host: str):
+    item = build_item_2_2(host)
+    print(f"[{item.idx}] {item.name}  host={host}  cases={len(item.cases)}")
+
+    for cmd in item.prepare:
+        print(f"[prepare] {cmd}", flush=True)
+        if subprocess.run(cmd, shell=True).returncode != 0:
+            raise SystemExit(f"[prepare] 失败: {cmd}")
+
+    report = Report(host)
+    for case in item.cases:
+        switch = report.add(case.run())
+        if switch:
+            print(f"[switch] {switch['prev']} -> {switch['next']}  {switch['ms']:.3f} ms", flush=True)
+
+    path = Path("results/2.2") / f"{host}.md"
+    report.write_md_2_2(path)
+    passed = sum(1 for r in report.rows if r["ok"])
+    print(f"[result] {passed}/{len(report.rows)} 通过")
+    print(f"[report] {path}")
+
+
 def main():
     host = detect_host()
     print(f"当前测试主机: {host.upper()}")
@@ -53,7 +75,9 @@ def main():
         choice = input()
         if choice == 'a':
             run_2_1(host)
-        elif choice in ('b', 'c', 'd'):
+        elif choice == 'b':
+            run_2_2(host)
+        elif choice in ('c', 'd'):
             print("该指标暂未实现")
         else:
             continue
