@@ -1,7 +1,6 @@
 #pragma once
 #include <cstdint>
 #include <fstream>
-#include <limits>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -16,13 +15,12 @@
 // a canonical cross-platform encoding.
 class BinaryArchive {
     std::fstream fs;
-    uint64_t max_vector_bytes = uint64_t{1} << 30;
 
 public:
     static constexpr char MAGIC[4] = { 'L', 'K', 'Z', '1' };
     static constexpr uint32_t VERSION = 1;
 
-    explicit BinaryArchive(uint64_t max_bytes = uint64_t{1} << 30) : max_vector_bytes(max_bytes) {}
+    BinaryArchive() = default;
     BinaryArchive(const BinaryArchive&) = delete;
     BinaryArchive& operator=(const BinaryArchive&) = delete;
 
@@ -73,8 +71,6 @@ public:
     void write(const std::vector<T> &v) {
         static_assert(std::is_trivially_copyable<T>::value, "BinaryArchive::write: element type must be trivially copyable");
         uint64_t bytes = v.size() * sizeof(T);
-        if (bytes > max_vector_bytes || bytes > static_cast<uint64_t>(std::numeric_limits<std::streamsize>::max()))
-            throw std::runtime_error("BinaryArchive: vector exceeds configured size limit");
         fs.write(reinterpret_cast<const char*>(&bytes), sizeof(bytes));
         if (bytes > 0) fs.write(reinterpret_cast<const char*>(v.data()), static_cast<std::streamsize>(bytes));
         if (!fs) throw std::runtime_error("BinaryArchive: vector write failed");
@@ -86,8 +82,6 @@ public:
         uint64_t bytes = 0;
         fs.read(reinterpret_cast<char*>(&bytes), sizeof(bytes));
         if (!fs) throw std::runtime_error("BinaryArchive: unexpected end of file");
-        if (bytes > max_vector_bytes || bytes > static_cast<uint64_t>(std::numeric_limits<std::streamsize>::max()))
-            throw std::runtime_error("BinaryArchive: vector exceeds configured size limit");
         if (bytes % sizeof(T) != 0) throw std::runtime_error("BinaryArchive: corrupt vector length");
         v.resize(bytes / sizeof(T));
         if (bytes > 0) {
