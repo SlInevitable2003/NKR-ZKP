@@ -110,48 +110,28 @@ def stem(circuit: str, scale: int, density: str) -> str:
     return base if density == "full" else f"{base}_{density}"
 
 
-def gen_cmds_2_2() -> list[str]:
-    cmds = []
-    for circuit, (case, _) in CIRCUIT_SPECS.items():
-        densities = ["full"] if circuit == "fibonacci" else DENSITIES
-        for scale in SCALES:
-            for density in densities:
-                flag = "" if density == "full" else f"--density {density} "
-                cmds.append(f"{G16}/groth16-gen {flag}{case} {SCALE_PARAMS[circuit][scale]}")
-    return cmds
-
-
-def setup_cmds_2_2(backends: list[str]) -> list[str]:
-    accel = next((b for b in backends if b != "cpu"), "cpu")
-    cmds = []
-    for circuit in CIRCUIT_SPECS:
-        densities = ["full"] if circuit == "fibonacci" else DENSITIES
-        for scale in SCALES:
-            full = stem(circuit, scale, "full")
-            # PK/VK 与密度无关，只 setup full 一次
-            cmds.append(f"{G16}/groth16-setup --profile --backend {accel} {full}.bin")
-            for density in densities:
-                if density == "full":
-                    continue
-                s = stem(circuit, scale, density)
-                cmds.append(f"ln -sf {full}.pk.bin {DATA}/{s}.pk.bin")
-                cmds.append(f"ln -sf {full}.vk.bin {DATA}/{s}.vk.bin")
-    return cmds
-
-
-def case_cmds_2_2(circuit: str, scale: int, density: str, backend: str) -> list[tuple[str, str]]:
+def case_cmds_2_2(circuit: str, scale: int, density: str, backend: str,
+                  accel: str) -> list[tuple[str, str]]:
+    case, _ = CIRCUIT_SPECS[circuit]
+    param = SCALE_PARAMS[circuit][scale]
+    flag = "" if density == "full" else f"--density {density} "
     s = stem(circuit, scale, density)
     return [
+        (f"{G16}/groth16-gen {flag}{case} {param}", "gen"),
+        (f"{G16}/groth16-setup --profile --backend {accel} {s}.bin", "setup"),
         (f"{G16}/groth16-prove --profile --backend {backend} {s}.bin", "prove"),
         (f"{G16}/groth16-verify --profile {s}.bin", "verify"),
+        (f"rm -f {DATA}/{s}.bin {DATA}/{s}.witness.bin {DATA}/{s}.pk.bin "
+         f"{DATA}/{s}.vk.bin {DATA}/{s}.proof.bin", "cleanup"),
     ]
 
 
 def build_item_2_2(host: str) -> TestItem:
     backends = PLATFORMS[host]
+    accel = next((b for b in backends if b != "cpu"), "cpu")
     cases = [
         TestCase("groth16", circuit, backend,
-                 case_cmds_2_2(circuit, scale, density, backend),
+                 case_cmds_2_2(circuit, scale, density, backend, accel),
                  CHECKS["groth16"],
                  density=density, scale=scale,
                  monitor_backend=backend if backend in ("cuda", "hip") else None)
@@ -161,5 +141,4 @@ def build_item_2_2(host: str) -> TestItem:
         for backend in backends
     ]
     return TestItem("2.2", "单硬件加速卡证明生成性能与资源利用率",
-                    "Groth16 全电路 × 全密度 × 2^20~2^26",
-                    gen_cmds_2_2() + setup_cmds_2_2(backends), cases)
+                    "Groth16 全电路 × 全密度 × 2^20~2^26", None, cases)
