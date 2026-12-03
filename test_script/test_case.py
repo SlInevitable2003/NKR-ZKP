@@ -78,8 +78,14 @@ class TestCase:
         self.ok = all(re.search(pat, output) for _, pat in self.checks)
         high = [s for s in util_samples if s >= 90.0]
         self.util_avg_90 = sum(high) / len(high) if high else None
-        print(f"[run] {self}  prove {(self.prove_ms or 0):.1f} ms  "
-              f"wall {(self.wall_ms or 0):.1f} ms  {'通过' if self.ok else '失败'}", flush=True)
+        if self.cpu_ms is not None:
+            print(f"[run] {self}  cpu {self.cpu_ms:.1f} ms  "
+                  f"{self.backend} {(self.prove_ms or 0):.1f} ms  "
+                  f"{'通过' if self.ok else '失败'}", flush=True)
+        else:
+            print(f"[run] {self}  prove {(self.prove_ms or 0):.1f} ms  "
+                  f"wall {(self.wall_ms or 0):.1f} ms  "
+                  f"{'通过' if self.ok else '失败'}", flush=True)
         if not self.ok:
             print(output)
         return self.result()
