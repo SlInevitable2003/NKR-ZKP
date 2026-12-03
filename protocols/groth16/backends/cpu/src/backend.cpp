@@ -145,6 +145,19 @@ public:
         }
 
         {
+            // 与 CUDA/HIP setup 保持一致：query 点统一转仿射坐标。GPU 的
+            // MSMContext::load_bases 直接按仿射 (X, Y) 拷贝宿主点，若保留射影
+            // 坐标 (X, Y, Z, Z != 1) 会得到错误的结果。
+            ProfileScope stage("groth16.cpu.setup.affine_queries");
+            for (auto &point : pk.a_query) point.to_affine_coordinates();
+            for (auto &point : pk.b_g1_query) point.to_affine_coordinates();
+            for (auto &point : pk.b_g2_query) point.to_affine_coordinates();
+            for (auto &point : pk.l_query) point.to_affine_coordinates();
+            for (auto &point : pk.h_query) point.to_affine_coordinates();
+            for (auto &point : vk.ic) point.to_affine_coordinates();
+        }
+
+        {
             ProfileScope stage("groth16.cpu.setup.finalize_verification_key");
             pk.alpha_g1 = alpha * g1; pk.beta_g1 = beta * g1; pk.beta_g2 = beta * g2;
             pk.delta_g1 = delta * g1; pk.delta_g2 = delta * g2;
