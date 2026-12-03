@@ -20,8 +20,6 @@ import sys
 import time
 from pathlib import Path
 
-# DCU 的查询命令与字段名在 BW1000 / ROCm 6.3 上可能因驱动版本不同而需微调；
-# 若目标机只有 amd-smi，把 _hip_query 里的命令替换成对应写法即可，其余不变。
 _CUDA_CMD = ["nvidia-smi", "-i", "{device}",
              "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]
 _HIP_CMD = ["rocm-smi", "-d", "{device}", "--showuse", "--csv"]
@@ -60,10 +58,9 @@ def _hip_query(device: int) -> float | None:
         fields = [field.strip() for field in line.split(",")]
         if not fields:
             continue
-        # 表头行形如 "device,GPU use (%)"，按首列 "device" 跳过
+        # BW1000: 表头 "device,HCU use (%)"，数据行 "card0,<值>"
         if "device" in fields[0].lower():
             continue
-        # 数据行形如 "card0, 92"，跳过设备标识列，取第一个数字字段
         for field in fields[1:]:
             value = _parse_float(field)
             if value is not None:
@@ -99,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 class DeviceMonitor:
-    """在被测命令前后启动/停止采样子进程，返回峰值计算单元利用率。"""
+    """在被测命令前后启动/停止采样子进程，stop() 返回采样值列表。"""
 
     def __init__(self, backend: str, interval_ms: float = 100.0):
         self.backend = backend
