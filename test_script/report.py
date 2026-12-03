@@ -104,6 +104,38 @@ class Report:
             )
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
+    def write_md_2_3(self, path: Path):
+        """指标 2.3 报告：4 卡吞吐 + 4 卡延迟 + 加速比 + 计算单元利用率。"""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        accel = "cuda" if any(r["backend"] == "cuda" for r in self.rows) else "hip"
+        accel_label = BACKENDS[accel]
+        lines = [
+            f"# 2.3 多卡性能与资源利用率测试（{HOSTS.get(self.host, self.host)} 机器）",
+            "",
+            f"电路：Groth16 全电路 × 全密度　规模：2^20 ~ 2^26　后端：CPU、4×{accel_label}",
+            "",
+            f"| 电路 | 密度 | 规模 | CPU 吞吐 (Proof/s) | 4卡吞吐 (Proof/s) | 4卡延迟 (ms) | 加速比 | 计算单元利用率 | 验证结果 |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+        ]
+        rows = sorted(
+            self.rows,
+            key=lambda r: (CIRCUIT_ORDER.index(r["circuit"]),
+                           DENSITY_ORDER.index(r["density"]),
+                           r["scale"]))
+        for r in rows:
+            cards = r.get("cards", 1)
+            cpu_tp = 1000.0 / r["cpu_ms"] if r["cpu_ms"] else None
+            acc_tp = (cards * 1000.0 / r["prove_ms"]) if r["prove_ms"] else None
+            speedup = acc_tp / cpu_tp if (acc_tp and cpu_tp) else None
+            lines.append(
+                f"| {CIRCUIT_LABELS_2_2.get(r['circuit'], r['circuit'])} | "
+                f"{DENSITY_LABELS.get(r['density'], r['density'])} | 2^{r['scale']} | "
+                f"{self._rate(cpu_tp)} | {self._rate(acc_tp)} | {self._ms(r['prove_ms'])} | "
+                f"{self._speedup(speedup)} | {self._pct(r['util_avg_90'])} | "
+                f"{'通过' if r['ok'] else '失败'} |"
+            )
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
     @staticmethod
     def _ms(value):
         return f"{value:.1f}" if value is not None else "-"

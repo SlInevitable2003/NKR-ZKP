@@ -16,7 +16,7 @@ class TestCase:
     def __init__(self, protocol: str, circuit: str, backend: str,
                  cmds: list[tuple[str, str]], checks: list[tuple[str, str]],
                  density: str | None = None, scale: int | None = None,
-                 monitor_backend: str | None = None):
+                 monitor_backend: str | None = None, cards: int = 1):
         self.protocol = protocol
         self.circuit = circuit
         self.backend = backend
@@ -25,6 +25,7 @@ class TestCase:
         self.density = density
         self.scale = scale
         self.monitor_backend = monitor_backend
+        self.cards = cards
         self.times: dict[str, float] = {}
         self.ts: dict[str, float] = {}
         self.prove_ms: float | None = None
@@ -45,6 +46,7 @@ class TestCase:
         output = ""
         monitor: DeviceMonitor | None = None
         util_samples: list[float] = []
+        prove_times: list[float] = []
         try:
             for cmd, stage in self.cmds:
                 if stage == "prove" and self.monitor_backend:
@@ -62,7 +64,7 @@ class TestCase:
                 if stage == "prove":
                     self.ts["prove_start"] = t0
                     self.wall_ms = (self.wall_ms or 0.0) + self.times[stage]
-                    self.prove_ms = (self.prove_ms or 0.0) + self._prove_ms(r.stdout + r.stderr, self.times[stage])
+                    prove_times.append(self._prove_ms(r.stdout + r.stderr, self.times[stage]))
                 elif stage == "prove_cpu":
                     self.ts.setdefault("prove_start", t0)
                     self.cpu_ms = (self.cpu_ms or 0.0) + self._prove_ms(r.stdout + r.stderr, self.times[stage])
@@ -76,6 +78,12 @@ class TestCase:
 
         self.ts.setdefault("verify_end", time.perf_counter())
         self.ok = all(re.search(pat, output) for _, pat in self.checks)
+        if prove_times:
+            if self.cards > 1:
+                per = len(prove_times) // self.cards
+                self.prove_ms = max(sum(prove_times[i * per:(i + 1) * per]) for i in range(self.cards))
+            else:
+                self.prove_ms = sum(prove_times)
         high = [s for s in util_samples if s >= 90.0]
         self.util_avg_90 = sum(high) / len(high) if high else None
         if self.cpu_ms is not None:
@@ -111,5 +119,6 @@ class TestCase:
             "cpu_ms": self.cpu_ms,
             "wall_ms": self.wall_ms,
             "util_avg_90": self.util_avg_90,
+            "cards": self.cards,
             "ts": self.ts,
         }
