@@ -28,9 +28,9 @@ class TestCase:
         self.times: dict[str, float] = {}
         self.ts: dict[str, float] = {}
         self.prove_ms: float | None = None
+        self.cpu_ms: float | None = None
         self.wall_ms: float | None = None
-        self.throughput: float | None = None
-        self.util_peak: float | None = None
+        self.util_avg_90: float | None = None
         self.ok = False
 
     def __str__(self) -> str:
@@ -44,6 +44,7 @@ class TestCase:
     def run(self) -> dict:
         output = ""
         monitor: DeviceMonitor | None = None
+        util_samples: list[float] = []
         try:
             for cmd, stage in self.cmds:
                 if stage == "prove" and self.monitor_backend:
@@ -54,13 +55,17 @@ class TestCase:
                                    errors="replace", capture_output=True)
                 t1 = time.perf_counter()
                 if monitor is not None:
-                    self.util_peak = monitor.stop()["peak_util"]
+                    util_samples += monitor.stop()["samples"]
                     monitor = None
                 self.times[stage] = (t1 - t0) * 1000
                 output += r.stdout + r.stderr
                 if stage == "prove":
                     self.ts["prove_start"] = t0
-                    self.wall_ms = self.times[stage]
+                    self.wall_ms = (self.wall_ms or 0.0) + self.times[stage]
+                    self.prove_ms = (self.prove_ms or 0.0) + self._prove_ms(r.stdout + r.stderr, self.times[stage])
+                elif stage == "prove_cpu":
+                    self.ts.setdefault("prove_start", t0)
+                    self.cpu_ms = (self.cpu_ms or 0.0) + self._prove_ms(r.stdout + r.stderr, self.times[stage])
                 if r.returncode != 0:
                     print(f"$ {cmd}\n{r.stdout}{r.stderr}")
                     print(f"[run] {self}  命令失败, 退出码 {r.returncode}\n", flush=True)
@@ -71,15 +76,22 @@ class TestCase:
 
         self.ts.setdefault("verify_end", time.perf_counter())
         self.ok = all(re.search(pat, output) for _, pat in self.checks)
-        m = PROFILE_RE.search(output) or STARK_PROVE_RE.search(output)
-        self.prove_ms = float(m.group(1)) if m else self.wall_ms
-        if self.prove_ms:
-            self.throughput = 1000.0 / self.prove_ms
+        high = [s for s in util_samples if s >= 90.0]
+        self.util_avg_90 = sum(high) / len(high) if high else None
         print(f"[run] {self}  prove {(self.prove_ms or 0):.1f} ms  "
               f"wall {(self.wall_ms or 0):.1f} ms  {'通过' if self.ok else '失败'}", flush=True)
         if not self.ok:
             print(output)
         return self.result()
+
+    def _prove_ms(self, text: str, wall_ms: float) -> float:
+        values = [float(x) for x in PROFILE_RE.findall(text)]
+        if values:
+            return sum(values)
+        match = STARK_PROVE_RE.search(text)
+        if match:
+            return float(match.group(1))
+        return wall_ms
 
     def result(self) -> dict:
         return {
@@ -90,8 +102,8 @@ class TestCase:
             "scale": self.scale,
             "ok": self.ok,
             "prove_ms": self.prove_ms,
+            "cpu_ms": self.cpu_ms,
             "wall_ms": self.wall_ms,
-            "throughput": self.throughput,
-            "util_peak": self.util_peak,
+            "util_avg_90": self.util_avg_90,
             "ts": self.ts,
         }

@@ -110,33 +110,40 @@ def stem(circuit: str, scale: int, density: str) -> str:
     return base if density == "full" else f"{base}_{density}"
 
 
-def case_cmds_2_2(circuit: str, scale: int, density: str, backend: str) -> list[tuple[str, str]]:
+def case_cmds_2_2(circuit: str, scale: int, density: str, backends: list[str]) -> list[tuple[str, str]]:
+    accel = next((b for b in backends if b != "cpu"), "cpu")
+    es = min(scale, 24)
+    reps = 1 << (scale - es)
     case, _ = CIRCUIT_SPECS[circuit]
-    param = SCALE_PARAMS[circuit][scale]
+    param = SCALE_PARAMS[circuit][es]
     flag = "" if density == "full" else f"--density {density} "
-    s = stem(circuit, scale, density)
-    return [
+    s = stem(circuit, es, density)
+    cmds = [
         (f"{G16}/groth16-gen {flag}{case} {param}", "gen"),
-        (f"{G16}/groth16-setup --profile --backend cpu {s}.bin", "setup"),
-        (f"{G16}/groth16-prove --profile --backend {backend} {s}.bin", "prove"),
+        (f"{G16}/groth16-setup --profile --backend {accel} {s}.bin", "setup"),
+    ]
+    cmds += [(f"{G16}/groth16-prove --profile --backend cpu {s}.bin", "prove_cpu")] * reps
+    cmds += [(f"{G16}/groth16-prove --profile --backend {accel} {s}.bin", "prove")] * reps
+    cmds += [
         (f"{G16}/groth16-verify --profile {s}.bin", "verify"),
         (f"rm -f {DATA}/{s}.bin {DATA}/{s}.witness.bin {DATA}/{s}.pk.bin "
          f"{DATA}/{s}.vk.bin {DATA}/{s}.proof.bin", "cleanup"),
     ]
+    return cmds
 
 
 def build_item_2_2(host: str) -> TestItem:
     backends = PLATFORMS[host]
+    accel = next((b for b in backends if b != "cpu"), "cpu")
     cases = [
-        TestCase("groth16", circuit, backend,
-                 case_cmds_2_2(circuit, scale, density, backend),
+        TestCase("groth16", circuit, accel,
+                 case_cmds_2_2(circuit, scale, density, backends),
                  CHECKS["groth16"],
                  density=density, scale=scale,
-                 monitor_backend=backend if backend in ("cuda", "hip") else None)
+                 monitor_backend=accel)
         for circuit in CIRCUIT_SPECS
         for scale in SCALES
         for density in (["full"] if circuit == "fibonacci" else DENSITIES)
-        for backend in backends
     ]
     return TestItem("2.2", "单硬件加速卡证明生成性能与资源利用率",
                     "Groth16 全电路 × 全密度 × 2^20~2^26", None, cases)

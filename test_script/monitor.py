@@ -1,9 +1,10 @@
 """单卡计算单元利用率采样器（指标 2.2 用）。
 
 在被测 prove 进程运行期间，用一个常驻子进程轮询 ``nvidia-smi``（CUDA）或
-``rocm-smi``（HIP/DCU），记录计算单元（SM）利用率，最后取峰值。
+``rocm-smi``（HIP/DCU），记录计算单元（SM）利用率，最后上报采样值，
+由调用方取所有 ≥90% 采样值的平均值。
 
-按需求只测计算单元占用率，不测显存带宽/显存容量；只报峰值。
+按需求只测计算单元占用率，不测显存带宽/显存容量。
 
 设备选择交给运行环境：跟随 ``CUDA_VISIBLE_DEVICES`` / ``ROCR_VISIBLE_DEVICES``
 （例如 SLURM ``--gpus=1`` 会通过该变量分配具体卡），不硬编码卡号。
@@ -115,7 +116,7 @@ class DeviceMonitor:
 
     def stop(self) -> dict:
         if self.proc is None:
-            return {"peak_util": None}
+            return {"samples": []}
         proc, self.proc = self.proc, None
         proc.terminate()
         try:
@@ -128,7 +129,7 @@ class DeviceMonitor:
             value = _parse_float(token)
             if value is not None:
                 values.append(value)
-        return {"peak_util": max(values) if values else None}
+        return {"samples": values}
 
 
 if __name__ == "__main__":
