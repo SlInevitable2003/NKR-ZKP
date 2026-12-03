@@ -110,15 +110,14 @@ def stem(circuit: str, scale: int, density: str) -> str:
     return base if density == "full" else f"{base}_{density}"
 
 
-def case_cmds_2_2(circuit: str, scale: int, density: str, backend: str,
-                  accel: str) -> list[tuple[str, str]]:
+def case_cmds_2_2(circuit: str, scale: int, density: str, backend: str) -> list[tuple[str, str]]:
     case, _ = CIRCUIT_SPECS[circuit]
     param = SCALE_PARAMS[circuit][scale]
     flag = "" if density == "full" else f"--density {density} "
     s = stem(circuit, scale, density)
     return [
         (f"{G16}/groth16-gen {flag}{case} {param}", "gen"),
-        (f"{G16}/groth16-setup --profile --backend {accel} {s}.bin", "setup"),
+        (f"{G16}/groth16-setup --profile --backend cpu {s}.bin", "setup"),
         (f"{G16}/groth16-prove --profile --backend {backend} {s}.bin", "prove"),
         (f"{G16}/groth16-verify --profile {s}.bin", "verify"),
         (f"rm -f {DATA}/{s}.bin {DATA}/{s}.witness.bin {DATA}/{s}.pk.bin "
@@ -128,10 +127,9 @@ def case_cmds_2_2(circuit: str, scale: int, density: str, backend: str,
 
 def build_item_2_2(host: str) -> TestItem:
     backends = PLATFORMS[host]
-    accel = next((b for b in backends if b != "cpu"), "cpu")
     cases = [
         TestCase("groth16", circuit, backend,
-                 case_cmds_2_2(circuit, scale, density, backend, accel),
+                 case_cmds_2_2(circuit, scale, density, backend),
                  CHECKS["groth16"],
                  density=density, scale=scale,
                  monitor_backend=backend if backend in ("cuda", "hip") else None)
