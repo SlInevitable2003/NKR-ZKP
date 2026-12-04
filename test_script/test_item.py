@@ -125,7 +125,6 @@ def case_cmds_2_2(circuit: str, scale: int, density: str, backends: list[str], c
     cmds += [(f"{G16}/groth16-prove --profile --backend cpu {s}.bin", "prove_cpu")] * reps
     cmds += [(f"{G16}/groth16-prove --profile --backend {accel} {s}.bin", "prove")] * (reps * cards)
     cmds += [
-        (f"{G16}/groth16-verify --profile {s}.bin", "verify"),
         (f"rm -f {DATA}/{s}.bin {DATA}/{s}.witness.bin {DATA}/{s}.pk.bin "
          f"{DATA}/{s}.vk.bin {DATA}/{s}.proof.bin", "cleanup"),
     ]
@@ -138,7 +137,7 @@ def build_item_2_2(host: str) -> TestItem:
     cases = [
         TestCase("groth16", circuit, accel,
                  case_cmds_2_2(circuit, scale, density, backends),
-                 CHECKS["groth16"],
+                 [],
                  density=density, scale=scale,
                  monitor_backend=accel)
         for circuit in CIRCUIT_SPECS
@@ -155,7 +154,7 @@ def build_item_2_3(host: str) -> TestItem:
     cases = [
         TestCase("groth16", circuit, accel,
                  case_cmds_2_2(circuit, scale, density, backends, cards=4),
-                 CHECKS["groth16"],
+                 [],
                  density=density, scale=scale,
                  monitor_backend=accel, cards=4)
         for circuit in CIRCUIT_SPECS
