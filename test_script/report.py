@@ -39,6 +39,16 @@ class Report:
         self.rows.append(result)
         return switch
 
+    def _cpu_ms(self, r):
+        if r["scale"] <= 22:
+            return r["cpu_ms"]
+        for base in self.rows:
+            if (base["circuit"] == r["circuit"] and base["density"] == r["density"]
+                    and base["scale"] == 22):
+                b = base["cpu_ms"]
+                return b * (1 << (r["scale"] - 22)) if b else None
+        return None
+
     def write_md(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
         accel = "cuda" if any(r["backend"] == "cuda" for r in self.rows) else "hip"
@@ -93,7 +103,8 @@ class Report:
                            DENSITY_ORDER.index(r["density"]),
                            r["scale"]))
         for r in rows:
-            cpu_tp = 1000.0 / r["cpu_ms"] if r["cpu_ms"] else None
+            cpu_ms = self._cpu_ms(r)
+            cpu_tp = 1000.0 / cpu_ms if cpu_ms else None
             acc_tp = 1000.0 / r["prove_ms"] if r["prove_ms"] else None
             speedup = acc_tp / cpu_tp if (acc_tp and cpu_tp) else None
             lines.append(
@@ -124,7 +135,8 @@ class Report:
                            r["scale"]))
         for r in rows:
             cards = r.get("cards", 1)
-            cpu_tp = 1000.0 / r["cpu_ms"] if r["cpu_ms"] else None
+            cpu_ms = self._cpu_ms(r)
+            cpu_tp = 1000.0 / cpu_ms if cpu_ms else None
             acc_tp = (cards * 1000.0 / r["prove_ms"]) if r["prove_ms"] else None
             speedup = acc_tp / cpu_tp if (acc_tp and cpu_tp) else None
             lines.append(

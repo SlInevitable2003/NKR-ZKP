@@ -86,8 +86,9 @@ class TestCase:
                 self.prove_ms = sum(prove_times)
         high = [s for s in util_samples if s >= 90.0]
         self.util_avg_90 = sum(high) / len(high) if high else None
-        if self.cpu_ms is not None:
-            print(f"[run] {self}  cpu {self.cpu_ms:.1f} ms  "
+        if self.scale is not None:
+            cpu = f"{self.cpu_ms:.1f}" if self.cpu_ms is not None else "-"
+            print(f"[run] {self}  cpu {cpu} ms  "
                   f"{self.backend} {(self.prove_ms or 0):.1f} ms  "
                   f"{'通过' if self.ok else '失败'}", flush=True)
         else:

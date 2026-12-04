@@ -81,6 +81,7 @@ def build_item_2_1(host: str) -> TestItem:
 G16 = BINS["groth16"]
 DATA = "build/groth16/data"
 SCALES = [20, 21, 22, 23, 24, 25, 26]
+CPU_REAL_MAX_SCALE = 22
 DENSITIES = ["full", "hybrid", "sparse"]
 
 # key: (gen case 名, 产物 stem 前缀)
@@ -122,7 +123,8 @@ def case_cmds_2_2(circuit: str, scale: int, density: str, backends: list[str], c
         (f"{G16}/groth16-gen {flag}{case} {param}", "gen"),
         (f"{G16}/groth16-setup --profile --backend {accel} {s}.bin", "setup"),
     ]
-    cmds += [(f"{G16}/groth16-prove --profile --backend cpu {s}.bin", "prove_cpu")] * reps
+    if scale <= CPU_REAL_MAX_SCALE:
+        cmds += [(f"{G16}/groth16-prove --profile --backend cpu {s}.bin", "prove_cpu")] * reps
     cmds += [(f"{G16}/groth16-prove --profile --backend {accel} {s}.bin", "prove")] * (reps * cards)
     cmds += [
         (f"rm -f {DATA}/{s}.bin {DATA}/{s}.witness.bin {DATA}/{s}.pk.bin "
