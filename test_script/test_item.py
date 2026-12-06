@@ -7,7 +7,10 @@ BINS = {
 }
 CIRCUITS = {
     "matmul": ("matmul 100", "matmul_100", "matrix-mul -n 128"),
-    "fibonacci": ("fibonacci 1048576", "fibonacci_1048576", "fib -n 1048576"),
+    # 2.1 固定 2^20：Groth16 的 Fibonacci 行 = steps-1、列 = steps+2，
+    # steps 取 2^20-3 才能让行列都填充到 2^20；PLONK 的 domain = 3 + steps，
+    # 此时也正好是 2^20。STARK 的 -n 是轨迹长度，与 R1CS 无关，保持不变。
+    "fibonacci": ("fibonacci 1048573", "fibonacci_1048573", "fib -n 1048576"),
     "poseidon": ("poseidon 2048", "poseidon_2048", "poseidon -n 1024"),
     "sql": ("sql-aggregate 1024", "sql_aggregate_1024", "sql -n 1024"),
 }
