@@ -3,7 +3,7 @@ import subprocess
 from pathlib import Path
 
 from test_script.report import Report
-from test_script.test_item import build_item_2_1, build_item_2_2, build_item_2_3
+from test_script.test_item import build_item_2_1, build_item_2_2, build_item_2_3, build_item_3
 
 
 print("国家重点研发计划重点专项课题测试")
@@ -89,6 +89,31 @@ def run_2_3(host: str):
     print(f"[report] {path}")
 
 
+def run_3(host: str):
+    if host == "cpu":
+        print("[3] 指标 3 需要 GPU 或 DCU 主机，当前为 CPU 机器")
+        return
+    item = build_item_3(host)
+    print(f"[{item.idx}] {item.name}  host={host}  cases={len(item.cases)}")
+
+    for cmd in item.prepare:
+        print(f"[prepare] {cmd}", flush=True)
+        if subprocess.run(cmd, shell=True).returncode != 0:
+            raise SystemExit(f"[prepare] 失败: {cmd}")
+
+    report = Report(host)
+    for case in item.cases:
+        switch = report.add(case.run())
+        if switch:
+            print(f"[switch] {switch['prev']} -> {switch['next']}  {switch['ms']:.3f} ms", flush=True)
+
+    path = Path("results/3") / f"{host}.md"
+    report.write_md_3(path)
+    passed = sum(1 for r in report.rows if r["ok"])
+    print(f"[result] {passed}/{len(report.rows)} 通过")
+    print(f"[report] {path}")
+
+
 def main():
     host = detect_host()
     print(f"当前测试主机: {host.upper()}")
@@ -102,7 +127,7 @@ def main():
         elif choice == 'c':
             run_2_3(host)
         elif choice == 'd':
-            print("该指标暂未实现")
+            run_3(host)
         else:
             continue
         print("指标测试完成, 继续测试或退出? (a) 继续 (b) 退出")

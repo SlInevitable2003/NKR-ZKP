@@ -169,3 +169,49 @@ def build_item_2_3(host: str) -> TestItem:
     ]
     return TestItem("2.3", "多硬件加速卡证明生成性能与资源利用率",
                     "Groth16 全电路 × 全密度 × 2^20~2^26（4 卡）", None, cases)
+
+
+# 指标 3：单机单卡模拟分布式集群。集群假设固定为“节点 × 每节点卡数”。
+DIST_CLUSTER = {"gpu": (3, 4), "dcu": (2, 8)}
+DIST_APPS = {"poseidon": "Blockchain", "sql": "vDatabase"}
+DIST_SCALE = 30
+DIST_UNIT_SCALE = 24
+DIST_UNITS = 1 << (DIST_SCALE - DIST_UNIT_SCALE)  # 2^6 个 2^24 拼出 2^30
+DIST_CPU_SCALE = 22
+
+
+def case_cmds_3(circuit: str, accel: str, nodes: int, cards: int) -> list[tuple[str, str]]:
+    """CPU 基线跑 2^22；集群基元用 2^24，跑 units × nodes × cards 次。"""
+    case, _ = CIRCUIT_SPECS[circuit]
+    cpu_stem = stem(circuit, DIST_CPU_SCALE, "full")
+    cluster_stem = stem(circuit, DIST_UNIT_SCALE, "full")
+    cmds = [
+        (f"{G16}/groth16-gen {case} {SCALE_PARAMS[circuit][DIST_CPU_SCALE]}", "gen"),
+        (f"{G16}/groth16-setup --profile --backend {accel} {cpu_stem}.bin", "setup"),
+        (f"{G16}/groth16-prove --profile --backend cpu {cpu_stem}.bin", "prove_cpu"),
+        (f"{G16}/groth16-gen {case} {SCALE_PARAMS[circuit][DIST_UNIT_SCALE]}", "gen"),
+        (f"{G16}/groth16-setup --profile --backend {accel} {cluster_stem}.bin", "setup"),
+    ]
+    proves = DIST_UNITS * nodes * cards
+    cmds += [(f"{G16}/groth16-prove --profile --backend {accel} {cluster_stem}.bin", "prove")] * proves
+    for s in (cpu_stem, cluster_stem):
+        cmds.append((f"rm -f {DATA}/{s}.bin {DATA}/{s}.witness.bin {DATA}/{s}.pk.bin "
+                     f"{DATA}/{s}.vk.bin {DATA}/{s}.proof.bin", "cleanup"))
+    return cmds
+
+
+def build_item_3(host: str) -> TestItem:
+    nodes, cards = DIST_CLUSTER[host]
+    accel = next((b for b in PLATFORMS[host] if b != "cpu"), None)
+    if accel is None:
+        raise ValueError("指标 3 需要 GPU 或 DCU 主机")
+    cases = [
+        TestCase("groth16", circuit, accel,
+                 case_cmds_3(circuit, accel, nodes, cards),
+                 [],
+                 density="full", scale=DIST_SCALE,
+                 cards=cards, nodes=nodes, units=DIST_UNITS)
+        for circuit in DIST_APPS
+    ]
+    return TestItem("3", "多节点集群分布式加速计算",
+                    "Groth16 Blockchain/vDatabase 大规模应用（2^30）", None, cases)

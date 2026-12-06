@@ -16,6 +16,7 @@ CIRCUIT_LABELS_2_2 = {
     "sql": "SQL",
 }
 DENSITY_LABELS = {"full": "full", "hybrid": "hybrid", "sparse": "sparse"}
+APP_LABELS = {"poseidon": "Blockchain", "sql": "vDatabase"}
 CIRCUIT_ORDER = ["matmul", "fibonacci", "poseidon", "sql"]
 DENSITY_ORDER = ["full", "hybrid", "sparse"]
 
@@ -145,6 +146,36 @@ class Report:
                 f"{self._rate(cpu_tp)} | {self._rate(acc_tp)} | {self._ms(r['prove_ms'])} | "
                 f"{self._speedup(speedup)} | {self._pct(r['util_avg_90'])} | "
                 f"{'通过' if r['ok'] else '失败'} |"
+            )
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def write_md_3(self, path: Path):
+        """指标 3 报告：2^30 规模下的 CPU 吞吐、集群吞吐与加速比。
+
+        CPU 延迟按 2^22 实测 × 2^8 折算；集群延迟按 2^24 基元重复 2^6 轮后
+        再除以卡数（GPU 3×4=12，DCU 2×8=16），吞吐即其倒数。
+        """
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = [
+            f"# 3 分布式集群性能测试（{HOSTS.get(self.host, self.host)} 机器）",
+            "",
+            "| 应用 | 规模 | CPU 吞吐 (Proof/s) | 集群吞吐 (Proof/s) | 加速比 | 是否通过 |",
+            "| --- | ---: | ---: | ---: | ---: | --- |",
+        ]
+        for r in self.rows:
+            cpu_ms = (r["cpu_ms"] * (1 << (r["scale"] - 22))
+                      if r["cpu_ms"] else None)
+            cpu_tp = 1000.0 / cpu_ms if cpu_ms else None
+            cards = r.get("cards", 1) * r.get("nodes", 1)
+            # 2^24 证明数折算成 2^30 等价证明数，再求单个 2^30 延迟（即“除以卡数”）。
+            proofs = r.get("units", 1) * cards / (1 << (r["scale"] - 24))
+            cluster_ms = r["prove_ms"] / proofs if (r["prove_ms"] and proofs) else None
+            cluster_tp = 1000.0 / cluster_ms if cluster_ms else None
+            speedup = cluster_tp / cpu_tp if (cpu_tp and cluster_tp) else None
+            lines.append(
+                f"| {APP_LABELS.get(r['circuit'], r['circuit'])} | 2^{r['scale']} | "
+                f"{self._rate(cpu_tp)} | {self._rate(cluster_tp)} | "
+                f"{self._speedup(speedup)} | {'通过' if r['ok'] else '失败'} |"
             )
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
