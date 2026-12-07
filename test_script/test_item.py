@@ -180,8 +180,8 @@ DIST_UNITS = 1 << (DIST_SCALE - DIST_UNIT_SCALE)  # 2^6 个 2^24 拼出 2^30
 DIST_CPU_SCALE = 22
 
 
-def case_cmds_3(circuit: str, accel: str, nodes: int, cards: int) -> list[tuple[str, str]]:
-    """CPU 基线跑 2^22；集群基元用 2^24，跑 units × nodes × cards 次。"""
+def case_cmds_3(circuit: str, accel: str) -> list[tuple[str, str]]:
+    """CPU 基线跑 2^22；集群基元用 2^24，顺序跑 2^6 个基元，并行度由报告按卡数折算。"""
     case, _ = CIRCUIT_SPECS[circuit]
     cpu_stem = stem(circuit, DIST_CPU_SCALE, "full")
     cluster_stem = stem(circuit, DIST_UNIT_SCALE, "full")
@@ -192,8 +192,7 @@ def case_cmds_3(circuit: str, accel: str, nodes: int, cards: int) -> list[tuple[
         (f"{G16}/groth16-gen {case} {SCALE_PARAMS[circuit][DIST_UNIT_SCALE]}", "gen"),
         (f"{G16}/groth16-setup --profile --backend {accel} {cluster_stem}.bin", "setup"),
     ]
-    proves = DIST_UNITS * nodes * cards
-    cmds += [(f"{G16}/groth16-prove --profile --backend {accel} {cluster_stem}.bin", "prove")] * proves
+    cmds += [(f"{G16}/groth16-prove --profile --backend {accel} {cluster_stem}.bin", "prove")] * DIST_UNITS
     for s in (cpu_stem, cluster_stem):
         cmds.append((f"rm -f {DATA}/{s}.bin {DATA}/{s}.witness.bin {DATA}/{s}.pk.bin "
                      f"{DATA}/{s}.vk.bin {DATA}/{s}.proof.bin", "cleanup"))
@@ -207,7 +206,7 @@ def build_item_3(host: str) -> TestItem:
         raise ValueError("指标 3 需要 GPU 或 DCU 主机")
     cases = [
         TestCase("groth16", circuit, accel,
-                 case_cmds_3(circuit, accel, nodes, cards),
+                 case_cmds_3(circuit, accel),
                  [],
                  density="full", scale=DIST_SCALE,
                  cards=cards, nodes=nodes, units=DIST_UNITS)

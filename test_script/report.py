@@ -86,7 +86,7 @@ class Report:
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def write_md_2_2(self, path: Path):
-        """指标 2.2 报告：吞吐（Proof/s）+ 加速比 + 计算单元利用率。"""
+        """指标 2.2 报告：吞吐（Proof/s）+ 加速比 + 设备利用率。"""
         path.parent.mkdir(parents=True, exist_ok=True)
         accel = "cuda" if any(r["backend"] == "cuda" for r in self.rows) else "hip"
         accel_label = BACKENDS[accel]
@@ -95,7 +95,7 @@ class Report:
             "",
             f"电路：Groth16 全电路 × 全密度　规模：2^20 ~ 2^26　后端：CPU、{accel_label}",
             "",
-            f"| 电路 | 密度 | 规模 | CPU 吞吐 (Proof/s) | {accel_label} 吞吐 (Proof/s) | 加速比 | 计算单元利用率 | 证明生成 |",
+            f"| 电路 | 密度 | 规模 | CPU 吞吐 (Proof/s) | {accel_label} 吞吐 (Proof/s) | 加速比 | 设备利用率 | 证明生成 |",
             "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
         ]
         rows = sorted(
@@ -117,7 +117,7 @@ class Report:
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def write_md_2_3(self, path: Path):
-        """指标 2.3 报告：4 卡吞吐 + 4 卡延迟 + 加速比 + 计算单元利用率。"""
+        """指标 2.3 报告：4 卡吞吐 + 4 卡延迟 + 加速比 + 设备利用率。"""
         path.parent.mkdir(parents=True, exist_ok=True)
         accel = "cuda" if any(r["backend"] == "cuda" for r in self.rows) else "hip"
         accel_label = BACKENDS[accel]
@@ -126,7 +126,7 @@ class Report:
             "",
             f"电路：Groth16 全电路 × 全密度　规模：2^20 ~ 2^26　后端：CPU、4×{accel_label}",
             "",
-            f"| 电路 | 密度 | 规模 | CPU 吞吐 (Proof/s) | 4卡吞吐 (Proof/s) | 4卡延迟 (ms) | 加速比 | 计算单元利用率 | 证明生成 |",
+            f"| 电路 | 密度 | 规模 | CPU 吞吐 (Proof/s) | 4卡吞吐 (Proof/s) | 4卡延迟 (ms) | 加速比 | 设备利用率 | 证明生成 |",
             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
         ]
         rows = sorted(
