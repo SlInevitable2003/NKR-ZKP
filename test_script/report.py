@@ -152,7 +152,7 @@ class Report:
     def write_md_3(self, path: Path):
         """指标 3 报告：2^30 规模下的 CPU 吞吐、集群吞吐与加速比。
 
-        CPU 延迟按 2^22 实测 × 2^8 折算；集群延迟按 2^24 基元重复 2^6 轮后
+        CPU 延迟按 2^22 实测 × 2^8 折算；集群延迟按 2^24 重复 2^6 轮后
         再除以卡数（GPU 3×4=12，DCU 2×8=16），吞吐即其倒数。
         """
         path.parent.mkdir(parents=True, exist_ok=True)

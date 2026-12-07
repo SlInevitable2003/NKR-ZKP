@@ -181,7 +181,7 @@ DIST_CPU_SCALE = 22
 
 
 def case_cmds_3(circuit: str, accel: str) -> list[tuple[str, str]]:
-    """CPU 基线跑 2^22；集群基元用 2^24，顺序跑 2^6 个基元，并行度由报告按卡数折算。"""
+    """CPU 基线跑 2^22；集群用 2^24 顺序跑 2^6 次，并行度由报告按卡数折算。"""
     case, _ = CIRCUIT_SPECS[circuit]
     cpu_stem = stem(circuit, DIST_CPU_SCALE, "full")
     cluster_stem = stem(circuit, DIST_UNIT_SCALE, "full")
