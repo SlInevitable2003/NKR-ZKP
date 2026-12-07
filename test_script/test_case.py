@@ -84,8 +84,7 @@ class TestCase:
         self.ok = all(re.search(pat, output) for _, pat in self.checks)
         if prove_times:
             if self.units > 1:
-                # 指标 3：每个基元跑一次，基元延迟即单次 2^24 证明；
-                # 顺序跑 units 个基元，总耗时求和（并行度由报告按卡数折算）。
+                # 指标 3：顺序跑 units 个 2^24 证明，总耗时求和；并行度由报告按卡数折算。
                 per = len(prove_times) // self.units
                 unit_times = [max(prove_times[i * per:(i + 1) * per])
                               for i in range(self.units)]
@@ -99,8 +98,8 @@ class TestCase:
         high = [s for s in util_samples if s >= 90.0]
         self.util_avg_90 = sum(high) / len(high) if high else None
         if self.units > 1:
-            print(f"[run] {self}  基元 {(self.unit_ms or 0):.1f} ms  "
-                  f"总计 {(self.prove_ms or 0) / 1000:.2f} s  "
+            cluster_ms = (self.prove_ms or 0.0) / (self.cards * self.nodes)
+            print(f"[run] {self}  {cluster_ms:.1f} ms  "
                   f"{'通过' if self.ok else '失败'}", flush=True)
         elif self.scale is not None:
             cpu = f"{self.cpu_ms:.1f}" if self.cpu_ms is not None else "-"
