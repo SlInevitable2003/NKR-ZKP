@@ -4,7 +4,9 @@ import time
 
 from test_script.monitor import DeviceMonitor, threshold_avg_above_90
 
-PROFILE_RE = re.compile(r"\[profile\]\s+\S*prove\.total\s*=\s*([\d.]+)\s*ms")
+# 只取协议级（顶层）的 prove.total：后端还会打印 groth16.cuda.prove.total /
+# plonk.cpu.prove.total 这类嵌套 scope，用 \S* 会把它和顶层一起匹配、累加两次。
+PROFILE_RE = re.compile(r"\[profile\]\s+[A-Za-z0-9_]+\.prove\.total\s*=\s*([\d.]+)\s*ms")
 STARK_PROVE_RE = re.compile(r"Proof generated in\s+([\d.]+)\s*ms")
 
 
