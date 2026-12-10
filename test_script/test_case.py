@@ -56,6 +56,7 @@ class TestCase:
                 if stage == "prove" and self.monitor_backend:
                     monitor = DeviceMonitor(self.monitor_backend)
                     monitor.start()
+                print(f"[cmd] {self} | {stage}: {cmd}", flush=True)
                 t0 = time.perf_counter()
                 r = subprocess.run(cmd, shell=True, text=True, encoding="utf-8",
                                    errors="replace", capture_output=True)
@@ -64,16 +65,19 @@ class TestCase:
                     self._merge_util(monitor.stop()["thresholds"])
                     monitor = None
                 self.times[stage] = (t1 - t0) * 1000
-                output += r.stdout + r.stderr
+                text = r.stdout + r.stderr
+                output += text
+                # 与 2.1 的 prepare 阶段保持一致：命令原样回显，输出也写进日志。
+                if text and (stage != "cleanup" or r.returncode != 0):
+                    print(text, end="" if text.endswith("\n") else "\n", flush=True)
                 if stage == "prove":
                     self.ts["prove_start"] = t0
                     self.wall_ms = (self.wall_ms or 0.0) + self.times[stage]
-                    prove_times.append(self._prove_ms(r.stdout + r.stderr, self.times[stage]))
+                    prove_times.append(self._prove_ms(text, self.times[stage]))
                 elif stage == "prove_cpu":
                     self.ts.setdefault("prove_start", t0)
-                    self.cpu_ms = (self.cpu_ms or 0.0) + self._prove_ms(r.stdout + r.stderr, self.times[stage])
+                    self.cpu_ms = (self.cpu_ms or 0.0) + self._prove_ms(text, self.times[stage])
                 if r.returncode != 0:
-                    print(f"$ {cmd}\n{r.stdout}{r.stderr}")
                     print(f"[run] {self}  命令失败, 退出码 {r.returncode}\n", flush=True)
                     return self.result()
         finally:
@@ -109,8 +113,6 @@ class TestCase:
             print(f"[run] {self}  prove {(self.prove_ms or 0):.1f} ms  "
                   f"wall {(self.wall_ms or 0):.1f} ms  "
                   f"{'通过' if self.ok else '失败'}", flush=True)
-        if not self.ok:
-            print(output)
         return self.result()
 
     def _merge_util(self, totals: dict[int, tuple[float, int]]) -> None:

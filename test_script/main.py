@@ -23,12 +23,13 @@ def detect_host() -> str:
     return "cpu"
 
 
-def run_2_1(host: str):
-    item = build_item_2_1(host)
-    print(f"[{item.idx}] {item.name}  host={host}  cases={len(item.cases)}")
+def run_item(item, host: str, write_md) -> None:
+    """所有考核指标共用的执行流程：prepare → 逐用例 → 写报告 → 汇总。"""
+    print(f"[{item.idx}] {item.name}  host={host}  cases={len(item.cases)}", flush=True)
 
     for cmd in item.prepare:
-        print(f"[prepare] {cmd}", flush=True)
+        # 与用例命令同样的回显格式，输出直接继承到日志。
+        print(f"[cmd] {item.idx} | prepare: {cmd}", flush=True)
         if subprocess.run(cmd, shell=True).returncode != 0:
             raise SystemExit(f"[prepare] 失败: {cmd}")
 
@@ -38,80 +39,30 @@ def run_2_1(host: str):
         if switch:
             print(f"[switch] {switch['prev']} -> {switch['next']}  {switch['ms']:.3f} ms", flush=True)
 
-    path = Path("results/2.1") / f"{host}.md"
-    report.write_md(path)
+    path = Path("results") / item.idx / f"{host}.md"
+    write_md(report, path)
     passed = sum(1 for r in report.rows if r["ok"])
-    print(f"[result] {passed}/{len(report.rows)} 通过")
-    print(f"[report] {path}")
+    print(f"[result] {passed}/{len(report.rows)} 通过", flush=True)
+    print(f"[report] {path}", flush=True)
+
+
+def run_2_1(host: str):
+    run_item(build_item_2_1(host), host, Report.write_md)
 
 
 def run_2_2(host: str):
-    item = build_item_2_2(host)
-    print(f"[{item.idx}] {item.name}  host={host}  cases={len(item.cases)}")
-
-    for cmd in item.prepare:
-        print(f"[prepare] {cmd}", flush=True)
-        if subprocess.run(cmd, shell=True).returncode != 0:
-            raise SystemExit(f"[prepare] 失败: {cmd}")
-
-    report = Report(host)
-    for case in item.cases:
-        switch = report.add(case.run())
-        if switch:
-            print(f"[switch] {switch['prev']} -> {switch['next']}  {switch['ms']:.3f} ms", flush=True)
-
-    path = Path("results/2.2") / f"{host}.md"
-    report.write_md_2_2(path)
-    passed = sum(1 for r in report.rows if r["ok"])
-    print(f"[result] {passed}/{len(report.rows)} 通过")
-    print(f"[report] {path}")
+    run_item(build_item_2_2(host), host, Report.write_md_2_2)
 
 
 def run_2_3(host: str):
-    item = build_item_2_3(host)
-    print(f"[{item.idx}] {item.name}  host={host}  cases={len(item.cases)}")
-
-    for cmd in item.prepare:
-        print(f"[prepare] {cmd}", flush=True)
-        if subprocess.run(cmd, shell=True).returncode != 0:
-            raise SystemExit(f"[prepare] 失败: {cmd}")
-
-    report = Report(host)
-    for case in item.cases:
-        switch = report.add(case.run())
-        if switch:
-            print(f"[switch] {switch['prev']} -> {switch['next']}  {switch['ms']:.3f} ms", flush=True)
-
-    path = Path("results/2.3") / f"{host}.md"
-    report.write_md_2_3(path)
-    passed = sum(1 for r in report.rows if r["ok"])
-    print(f"[result] {passed}/{len(report.rows)} 通过")
-    print(f"[report] {path}")
+    run_item(build_item_2_3(host), host, Report.write_md_2_3)
 
 
 def run_3(host: str):
     if host == "cpu":
         print("[3] 指标 3 需要 GPU 或 DCU 主机，当前为 CPU 机器")
         return
-    item = build_item_3(host)
-    print(f"[{item.idx}] {item.name}  host={host}  cases={len(item.cases)}")
-
-    for cmd in item.prepare:
-        print(f"[prepare] {cmd}", flush=True)
-        if subprocess.run(cmd, shell=True).returncode != 0:
-            raise SystemExit(f"[prepare] 失败: {cmd}")
-
-    report = Report(host)
-    for case in item.cases:
-        switch = report.add(case.run())
-        if switch:
-            print(f"[switch] {switch['prev']} -> {switch['next']}  {switch['ms']:.3f} ms", flush=True)
-
-    path = Path("results/3") / f"{host}.md"
-    report.write_md_3(path)
-    passed = sum(1 for r in report.rows if r["ok"])
-    print(f"[result] {passed}/{len(report.rows)} 通过")
-    print(f"[report] {path}")
+    run_item(build_item_3(host), host, Report.write_md_3)
 
 
 def main():
