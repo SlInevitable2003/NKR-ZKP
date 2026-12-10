@@ -1,5 +1,5 @@
 add_library(nkr_groth16_hip STATIC
-    src/operator_api.hip
+    src/kernel_tu.hip
     src/backend.hip)
 target_compile_features(nkr_groth16_hip PUBLIC cxx_std_17 hip_std_17)
 target_compile_options(nkr_groth16_hip PRIVATE

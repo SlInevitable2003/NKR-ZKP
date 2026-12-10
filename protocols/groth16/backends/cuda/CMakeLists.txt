@@ -1,6 +1,6 @@
 add_library(nkr_groth16_cuda STATIC
-    src/api.cu
-    src/groth16_backend.cu)
+    src/kernel_tu.cu
+    src/backend.cu)
 target_compile_features(nkr_groth16_cuda PUBLIC cxx_std_17 cuda_std_17)
 target_compile_options(nkr_groth16_cuda PRIVATE
     $<$<COMPILE_LANGUAGE:CUDA>:-O2 --extended-lambda -lineinfo>)

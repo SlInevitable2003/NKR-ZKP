@@ -8,7 +8,7 @@
 
 #include <omp.h>
 
-#include "api.h"
+#include "device.hpp"
 
 using namespace std;
 using namespace alt_bn128;

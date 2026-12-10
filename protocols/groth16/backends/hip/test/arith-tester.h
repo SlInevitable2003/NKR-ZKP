@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-#include "api.h"
+#include "device.hpp"
 #include "libff/common/profiling.hpp"
 #include "libsnark/common/default_types/r1cs_ppzksnark_pp.hpp"
 #include <libfqfft/evaluation_domain/get_evaluation_domain.hpp>

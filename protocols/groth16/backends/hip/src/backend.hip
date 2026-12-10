@@ -5,7 +5,7 @@
 #include <stdexcept>
 #include <vector>
 
-#include "api.h"
+#include "device.hpp"
 #include "profile.hpp"
 #include "libff/common/utils.hpp"
 
@@ -18,7 +18,7 @@ unsigned choose_window_bits(std::size_t terms)
 {
     if (terms <= 4096) return 8;
     if (terms <= 65536) return 11;
-    return 13;
+    return 15;
 }
 
 void profile_synchronize()

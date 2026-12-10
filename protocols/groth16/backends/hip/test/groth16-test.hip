@@ -13,7 +13,7 @@
 #include <omp.h>
 using namespace std;
 
-#include "api.h"
+#include "device.hpp"
 using namespace alt_bn128;
 typedef libsnark::default_r1cs_ppzksnark_pp ppT;
 

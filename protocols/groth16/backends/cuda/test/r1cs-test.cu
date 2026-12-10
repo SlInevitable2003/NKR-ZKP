@@ -4,7 +4,7 @@
 #include "libff/common/profiling.hpp"
 #include "libsnark/common/default_types/r1cs_ppzksnark_pp.hpp"
 
-#include "api.h"
+#include "device.hpp"
 typedef libsnark::default_r1cs_ppzksnark_pp ppT;
 
 int main() {
