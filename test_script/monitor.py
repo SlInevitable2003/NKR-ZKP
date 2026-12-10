@@ -1,8 +1,10 @@
-"""单卡设备利用率采样器（指标 2.2 用）。
+"""单卡设备利用率采样器（指标 2.2 / 2.3 用）。
 
 在被测 prove 进程运行期间，用一个常驻子进程轮询 ``nvidia-smi``（CUDA）或
-``rocm-smi``（HIP/DCU），记录设备（SM）利用率，最后上报采样值，
-由调用方取所有 ≥90% 采样值的平均值。
+``rocm-smi``（HIP/DCU），在后台累计 10 组统计量：利用率 >= 0% / 10% / ... /
+90% 的采样点各自的均值与采样数。子进程退出时一次性上报这 10 组数据，
+调用方取其中「仍大于 90% 的最小均值」作为报告值（比只看 >=90% 的均值更保守，
+不会被少量 100% 采样点拉高）。
 
 按需求只测设备占用率，不测显存带宽/显存容量。
 
@@ -13,8 +15,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -23,6 +27,9 @@ from pathlib import Path
 _CUDA_CMD = ["nvidia-smi", "-i", "{device}",
              "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]
 _HIP_CMD = ["rocm-smi", "-d", "{device}", "--showuse", "--csv"]
+
+# 后台累计的 10 个阈值：0%, 10%, ..., 90%
+THRESHOLDS = tuple(range(0, 100, 10))
 
 
 def _device_index(backend: str) -> int:
@@ -71,14 +78,56 @@ def _hip_query(device: int) -> float | None:
 QUERIES = {"cuda": _cuda_query, "hip": _hip_query}
 
 
-def sample_loop(backend: str, interval_ms: float) -> None:
-    device = _device_index(backend)
-    query = QUERIES[backend]
-    period = interval_ms / 1000.0
-    while True:
-        value = query(device)
-        print("NA" if value is None else f"{value:.1f}", flush=True)
-        time.sleep(period)
+def threshold_avg_above_90(totals: dict[int, tuple[float, int]]) -> float | None:
+    """从各阈值累计量里取「仍 >90% 的最小均值」。
+
+    totals 形如 {阈值: (采样值之和, 采样数)}。均值为空或没有一个阈值均值
+    超过 90% 时返回 None。
+    """
+    averages = []
+    for threshold, (total, count) in totals.items():
+        if count <= 0:
+            continue
+        average = total / count
+        if average > 90.0:
+            averages.append(average)
+    return min(averages) if averages else None
+
+
+class _Sampler:
+    """后台采样循环：维护 10 组阈值累计量，收到 SIGTERM 时上报后退出。"""
+
+    def __init__(self, backend: str, interval_ms: float):
+        self.backend = backend
+        self.interval_ms = interval_ms
+        self.stop_requested = False
+        self.sums = [0.0] * len(THRESHOLDS)
+        self.counts = [0] * len(THRESHOLDS)
+
+    def request_stop(self, signum: int, frame) -> None:
+        self.stop_requested = True
+
+    def record(self, value: float) -> None:
+        for index, threshold in enumerate(THRESHOLDS):
+            if value >= threshold:
+                self.sums[index] += value
+                self.counts[index] += 1
+
+    def report(self) -> None:
+        payload = [[threshold, round(self.sums[index], 3), self.counts[index]]
+                   for index, threshold in enumerate(THRESHOLDS)]
+        print(json.dumps({"thresholds": payload}), flush=True)
+
+    def run(self) -> None:
+        device = _device_index(self.backend)
+        query = QUERIES[self.backend]
+        period = self.interval_ms / 1000.0
+        while not self.stop_requested:
+            value = query(device)
+            if value is not None:
+                self.record(value)
+            time.sleep(period)
+        self.report()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -91,12 +140,37 @@ def main(argv: list[str] | None = None) -> int:
     if shutil.which(tool) is None:
         print("NA", flush=True)
         return 2
-    sample_loop(args.backend, args.interval_ms)
+
+    sampler = _Sampler(args.backend, args.interval_ms)
+    # 由父进程 terminate() 触发上报，避免采样数据留在管道里。
+    signal.signal(signal.SIGTERM, sampler.request_stop)
+    signal.signal(signal.SIGINT, sampler.request_stop)
+    sampler.run()
     return 0
 
 
+def _parse_report(text: str) -> dict[int, tuple[float, int]]:
+    """解析子进程最后一行 JSON 上报，返回 {阈值: (和, 采样数)}。"""
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        totals: dict[int, tuple[float, int]] = {}
+        for item in payload.get("thresholds", []):
+            if len(item) != 3:
+                continue
+            threshold, total, count = item
+            totals[int(threshold)] = (float(total), int(count))
+        return totals
+    return {}
+
+
 class DeviceMonitor:
-    """在被测命令前后启动/停止采样子进程，stop() 返回采样值列表。"""
+    """在被测命令前后启动/停止采样子进程，stop() 返回各阈值累计量。"""
 
     def __init__(self, backend: str, interval_ms: float = 100.0):
         self.backend = backend
@@ -113,7 +187,7 @@ class DeviceMonitor:
 
     def stop(self) -> dict:
         if self.proc is None:
-            return {"samples": []}
+            return {"thresholds": {}}
         proc, self.proc = self.proc, None
         proc.terminate()
         try:
@@ -121,12 +195,7 @@ class DeviceMonitor:
         except subprocess.TimeoutExpired:
             proc.kill()
             out, _ = proc.communicate()
-        values = []
-        for token in out.split():
-            value = _parse_float(token)
-            if value is not None:
-                values.append(value)
-        return {"samples": values}
+        return {"thresholds": _parse_report(out or "")}
 
 
 if __name__ == "__main__":

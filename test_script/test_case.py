@@ -2,7 +2,7 @@ import re
 import subprocess
 import time
 
-from test_script.monitor import DeviceMonitor
+from test_script.monitor import DeviceMonitor, threshold_avg_above_90
 
 PROFILE_RE = re.compile(r"\[profile\]\s+\S*prove\.total\s*=\s*([\d.]+)\s*ms")
 STARK_PROVE_RE = re.compile(r"Proof generated in\s+([\d.]+)\s*ms")
@@ -36,6 +36,7 @@ class TestCase:
         self.cpu_ms: float | None = None
         self.wall_ms: float | None = None
         self.util_avg_90: float | None = None
+        self.util_totals: dict[int, tuple[float, int]] = {}
         self.ok = False
 
     def __str__(self) -> str:
@@ -49,7 +50,6 @@ class TestCase:
     def run(self) -> dict:
         output = ""
         monitor: DeviceMonitor | None = None
-        util_samples: list[float] = []
         prove_times: list[float] = []
         try:
             for cmd, stage in self.cmds:
@@ -61,7 +61,7 @@ class TestCase:
                                    errors="replace", capture_output=True)
                 t1 = time.perf_counter()
                 if monitor is not None:
-                    util_samples += monitor.stop()["samples"]
+                    self._merge_util(monitor.stop()["thresholds"])
                     monitor = None
                 self.times[stage] = (t1 - t0) * 1000
                 output += r.stdout + r.stderr
@@ -78,7 +78,7 @@ class TestCase:
                     return self.result()
         finally:
             if monitor is not None:
-                monitor.stop()
+                self._merge_util(monitor.stop()["thresholds"])
 
         self.ts.setdefault("verify_end", time.perf_counter())
         self.ok = all(re.search(pat, output) for _, pat in self.checks)
@@ -95,8 +95,7 @@ class TestCase:
                 self.prove_ms = max(sum(prove_times[i * per:(i + 1) * per]) for i in range(self.cards))
             else:
                 self.prove_ms = sum(prove_times)
-        high = [s for s in util_samples if s >= 90.0]
-        self.util_avg_90 = sum(high) / len(high) if high else None
+        self.util_avg_90 = threshold_avg_above_90(self.util_totals)
         if self.units > 1:
             cluster_ms = (self.prove_ms or 0.0) / (self.cards * self.nodes)
             print(f"[run] {self}  {cluster_ms:.1f} ms  "
@@ -113,6 +112,12 @@ class TestCase:
         if not self.ok:
             print(output)
         return self.result()
+
+    def _merge_util(self, totals: dict[int, tuple[float, int]]) -> None:
+        """合并同一用例多个 prove 阶段的阈值累计量。"""
+        for threshold, (total, count) in totals.items():
+            old_total, old_count = self.util_totals.get(threshold, (0.0, 0))
+            self.util_totals[threshold] = (old_total + total, old_count + count)
 
     def _prove_ms(self, text: str, wall_ms: float) -> float:
         values = [float(x) for x in PROFILE_RE.findall(text)]
