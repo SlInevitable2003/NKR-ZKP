@@ -209,6 +209,7 @@ def build_item_3(host: str) -> TestItem:
                  case_cmds_3(circuit, accel),
                  [],
                  density="full", scale=DIST_SCALE,
+                 monitor_backend=accel,
                  cards=cards, nodes=nodes, units=DIST_UNITS)
         for circuit in DIST_APPS
     ]
