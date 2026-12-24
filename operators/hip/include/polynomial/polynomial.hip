@@ -25,29 +25,10 @@ struct FieldMultiply {
 };
 
 template <typename FieldT>
-__device__ FieldT dcu_field_inverse(const FieldT &value)
-{
-    if (value.is_zero()) {
-        FieldT zero;
-        zero.zero();
-        return zero;
-    }
-    FieldT result = FieldT::one();
-    for (int bit = static_cast<int>(FieldT::nbits) - 1; bit >= 0; --bit) {
-        result = result ^ 2;
-        const size_t limb = static_cast<size_t>(bit) / 32;
-        uint32_t exponent_limb = FieldT::modulus_limb(limb);
-        if (limb == 0) exponent_limb -= 2;
-        if ((exponent_limb >> (bit % 32)) & 1U) result *= value;
-    }
-    return result;
-}
-
-template <typename FieldT>
 __global__ void pointwise_inverse_kernel(FieldT *values, size_t count)
 {
     const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count) values[i] = dcu_field_inverse(values[i]);
+    if (i < count) values[i] = values[i].reciprocal();
 }
 
 template <typename FieldT>

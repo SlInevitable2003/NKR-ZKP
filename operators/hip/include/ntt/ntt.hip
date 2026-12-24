@@ -20,18 +20,18 @@ __global__ void power_computing(FieldT *values, size_t count)
 template <typename FieldT>
 __global__ void quotient_relation_kernel(
     FieldT *a, const FieldT *b, const FieldT *c,
-    const FieldT *coset_powers, size_t count)
+    const FieldT *z_inverse, size_t count)
 {
     const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count) return;
-    const FieldT denominator = coset_powers[count] - FieldT::one();
-    a[i] = (a[i] * b[i] - c[i]) * dcu_field_inverse(denominator);
+    a[i] = (a[i] * b[i] - c[i]) * z_inverse[0];
 }
 
 template <typename FieldT, typename HostFT>
 class NTTContext {
     size_t scale;
     FieldT *scale_inverse = nullptr;
+    FieldT *quotient_denominator_inverse = nullptr;
     FieldT *omega_power_table = nullptr;
     FieldT *coset_power_table = nullptr;
     FieldT *inverse_omega_power_table = nullptr;
@@ -42,6 +42,7 @@ class NTTContext {
     void allocate()
     {
         arena.register_alloc(scale_inverse, 1);
+        arena.register_alloc(quotient_denominator_inverse, 1);
         arena.register_alloc(omega_power_table, scale);
         arena.register_alloc(coset_power_table, scale + 1);
         arena.register_alloc(inverse_omega_power_table, scale);
@@ -57,6 +58,13 @@ class NTTContext {
                             hipMemcpyHostToDevice));
     }
 
+    void initialize_quotient_denominator_inverse(const HostFT &coset_to_scale)
+    {
+        const HostFT inverse = (coset_to_scale - HostFT::one()).inverse();
+        HIP_CHECK(hipMemcpy(quotient_denominator_inverse, &inverse,
+                            sizeof(FieldT), hipMemcpyHostToDevice));
+    }
+
 public:
     NTTContext(size_t scale_, HostFT omega, HostFT coset) : scale(scale_)
     {
@@ -68,6 +76,8 @@ public:
                             hipMemcpyHostToDevice));
         HIP_CHECK(hipMemcpy(coset_power_table + 1, &coset, sizeof(FieldT),
                             hipMemcpyHostToDevice));
+        initialize_quotient_denominator_inverse(
+            coset ^ static_cast<unsigned long>(scale));
         omega.invert();
         coset.invert();
         HIP_CHECK(hipMemcpy(inverse_omega_power_table + 1, &omega,
@@ -99,6 +109,7 @@ public:
                             scale * sizeof(FieldT), hipMemcpyHostToDevice));
         HIP_CHECK(hipMemcpy(inverse_coset_power_table, inverse_coset_powers,
                             scale * sizeof(FieldT), hipMemcpyHostToDevice));
+        initialize_quotient_denominator_inverse(coset_powers[scale]);
     }
 
     const FieldT *omega_powers() const { return omega_power_table; }
@@ -182,7 +193,7 @@ public:
     {
         constexpr size_t block = 256;
         quotient_relation_kernel<<<ceil_div(scale, block), block>>>(
-            a, b, c, coset_power_table, scale);
+            a, b, c, quotient_denominator_inverse, scale);
         HIP_CHECK(hipGetLastError());
     }
 };

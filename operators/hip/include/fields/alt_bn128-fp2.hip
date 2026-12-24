@@ -12,26 +12,6 @@ namespace alt_bn128 {
 class fp2_t {
     fp_mont x[2];
 
-    static __device__ fp_mont inverse_fp(const fp_mont &value)
-    {
-        if (value.is_zero()) {
-            fp_mont zero;
-            zero.zero();
-            return zero;
-        }
-        // Fermat inversion, value^(p-2). MOD is odd, so subtracting two only
-        // changes the least-significant limb.
-        fp_mont result = fp_mont::one();
-        for (int bit = static_cast<int>(fp_mont::nbits) - 1; bit >= 0; --bit) {
-            result = result ^ 2;
-            const size_t limb = static_cast<size_t>(bit) / 32;
-            uint32_t exponent_limb = fp_mont::modulus_limb(limb);
-            if (limb == 0) exponent_limb -= 2;
-            if ((exponent_limb >> (bit % 32)) & 1U) result *= value;
-        }
-        return result;
-    }
-
 public:
     static const uint32_t degree = 2;
     using mem_t = fp2_t;
@@ -130,7 +110,8 @@ public:
 
     __device__ fp2_t reciprocal() const
     {
-        const fp_mont inverse = inverse_fp(x[0] * x[0] + x[1] * x[1]);
+        const fp_mont inverse =
+            (x[0] * x[0] + x[1] * x[1]).reciprocal();
         fp_mont negative = x[1];
         negative.cneg(true);
         return fp2_t(x[0] * inverse, negative * inverse);

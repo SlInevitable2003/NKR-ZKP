@@ -23,7 +23,7 @@ __global__ void lagrange_polynomial_kernel(
     const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count) return;
     const FieldT denominator_inverse =
-        dcu_field_inverse(parameters[0] - omega_powers[i]);
+        (parameters[0] - omega_powers[i]).reciprocal();
     lagrange[i] = parameters[1] * omega_powers[i] * denominator_inverse;
 }
 
