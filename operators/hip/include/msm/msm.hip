@@ -10,8 +10,8 @@
 #include "utils.hip"
 
 // HIP port of the CUDA bucketed Pippenger MSM. The only scheduling change is
-// static wavefront-to-bucket assignment in dcu_intra_bucket_accumulation,
-// which avoids the unreliable DCU warp shuffle path.
+// static warp-to-bucket assignment in dcu_intra_bucket_accumulation, which
+// avoids the unreliable DCU warp shuffle path.
 template <typename FieldT, typename AffT, typename ProjT, typename XYZZT,
           typename HostFT, typename HostPT, bool is_g2 = false,
           size_t instances = 1>
@@ -43,8 +43,7 @@ public:
         for (size_t i = 0; i < instances; ++i)
             arena.register_alloc(bases[i], elastic * scale);
         arena.register_alloc(bucket_sums_per_lane,
-                             low_windows_count * buckets_count *
-                                 DCU_MSM_WARP_SIZE);
+                             low_windows_count * buckets_count * 32);
         arena.register_alloc(bucket_sums,
                              low_windows_count * buckets_count);
         arena.register_alloc(window_sums, low_windows_count);
