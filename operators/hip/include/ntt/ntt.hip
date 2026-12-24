@@ -9,15 +9,6 @@
 #include "utils.hip"
 
 template <typename FieldT>
-__global__ void power_computing(FieldT *values, size_t count)
-{
-    if (blockIdx.x != 0 || threadIdx.x != 0) return;
-    values[0] = FieldT::one();
-    const FieldT factor = values[1];
-    for (size_t i = 2; i < count; ++i) values[i] = values[i - 1] * factor;
-}
-
-template <typename FieldT>
 __global__ void quotient_relation_kernel(
     FieldT *a, const FieldT *b, const FieldT *c,
     const FieldT *z_inverse, size_t count)
@@ -84,10 +75,10 @@ public:
                             sizeof(FieldT), hipMemcpyHostToDevice));
         HIP_CHECK(hipMemcpy(inverse_coset_power_table + 1, &coset,
                             sizeof(FieldT), hipMemcpyHostToDevice));
-        power_computing<<<1, 1>>>(omega_power_table, scale);
-        power_computing<<<1, 1>>>(coset_power_table, scale + 1);
-        power_computing<<<1, 1>>>(inverse_omega_power_table, scale);
-        power_computing<<<1, 1>>>(inverse_coset_power_table, scale);
+        power_table_kernel<<<1, 1>>>(omega_power_table, scale);
+        power_table_kernel<<<1, 1>>>(coset_power_table, scale + 1);
+        power_table_kernel<<<1, 1>>>(inverse_omega_power_table, scale);
+        power_table_kernel<<<1, 1>>>(inverse_coset_power_table, scale);
         HIP_CHECK(hipDeviceSynchronize());
         HIP_CHECK(hipGetLastError());
     }

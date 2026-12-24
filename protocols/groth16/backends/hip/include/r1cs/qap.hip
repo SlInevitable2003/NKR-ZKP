@@ -7,15 +7,6 @@
 #include "utils.hip"
 
 template <typename FieldT>
-__global__ void qap_power_table_kernel(FieldT *table, size_t count)
-{
-    if (blockIdx.x != 0 || threadIdx.x != 0) return;
-    table[0] = FieldT::one();
-    const FieldT factor = table[1];
-    for (size_t i = 2; i < count; ++i) table[i] = table[i - 1] * factor;
-}
-
-template <typename FieldT>
 __global__ void lagrange_polynomial_kernel(
     const FieldT *omega_powers, const FieldT *parameters,
     FieldT *lagrange, size_t count)
@@ -46,7 +37,7 @@ public:
         arena.commit("DCU QAPContext");
         HIP_CHECK(hipMemcpy(omega_powers + 1, &omega, sizeof(FieldT),
                             hipMemcpyHostToDevice));
-        qap_power_table_kernel<<<1, 1>>>(omega_powers, count);
+        power_table_kernel<<<1, 1>>>(omega_powers, count);
         HIP_CHECK(hipDeviceSynchronize());
         HIP_CHECK(hipGetLastError());
     }

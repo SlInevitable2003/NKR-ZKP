@@ -25,6 +25,15 @@ struct FieldMultiply {
 };
 
 template <typename FieldT>
+__global__ void power_table_kernel(FieldT *table, size_t count)
+{
+    if (blockIdx.x != 0 || threadIdx.x != 0) return;
+    table[0] = FieldT::one();
+    const FieldT factor = table[1];
+    for (size_t i = 2; i < count; ++i) table[i] = table[i - 1] * factor;
+}
+
+template <typename FieldT>
 __global__ void pointwise_inverse_kernel(FieldT *values, size_t count)
 {
     const size_t i = blockIdx.x * blockDim.x + threadIdx.x;

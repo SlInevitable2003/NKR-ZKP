@@ -166,7 +166,7 @@ public:
             HIP_CHECK(hipMemset(layout.t_powers, 0, rows * sizeof(fr_t)));
             HIP_CHECK(hipMemcpy(layout.t_powers + 1, &t, sizeof(fr_t),
                                 hipMemcpyHostToDevice));
-            qap_power_table_kernel<<<1, 1>>>(layout.t_powers, rows);
+            power_table_kernel<<<1, 1>>>(layout.t_powers, rows);
             layout.qap.compute_lagrange();
 
             constexpr size_t block = 256;
