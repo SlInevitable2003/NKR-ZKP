@@ -4,10 +4,15 @@
 
 #define DCU_MSM_BLOCK_SIZE 256
 #define DCU_MSM_BLOCKS_PER_CU 3
+#ifndef DCU_MSM_WARP_SIZE
+// gfx936 wavefronts are 64 lanes.
+#define DCU_MSM_WARP_SIZE 64
+#endif
 
 // CUDA assigns buckets dynamically to warps and uses a warp broadcast for the
-// task id. DCU uses a static grid-stride assignment instead, so every lane
-// derives the same bucket id without relying on warp collectives.
+// task id. DCU uses one full wavefront per bucket with a static grid-stride
+// assignment instead, so every lane derives the same bucket id without
+// relying on warp collectives.
 template <typename AffT, typename XYZZT>
 __global__ __launch_bounds__(DCU_MSM_BLOCK_SIZE, DCU_MSM_BLOCKS_PER_CU)
 void dcu_intra_bucket_accumulation(
@@ -17,7 +22,7 @@ void dcu_intra_bucket_accumulation(
     uint32_t last_window_buckets_count, uint32_t low_windows_count,
     uint32_t low_window)
 {
-    constexpr uint32_t warp_size = 32;
+    constexpr uint32_t warp_size = DCU_MSM_WARP_SIZE;
     constexpr uint32_t warps_per_block = DCU_MSM_BLOCK_SIZE / warp_size;
     const uint32_t lane = threadIdx.x % warp_size;
     const uint32_t warp_in_block = threadIdx.x / warp_size;
@@ -57,7 +62,7 @@ __global__ void dcu_msm_lane_reduce(
     const XYZZT *bucket_sums_per_lane, XYZZT *bucket_sums,
     uint32_t buckets_count, uint32_t low_windows_count)
 {
-    constexpr uint32_t warp_size = 32;
+    constexpr uint32_t warp_size = DCU_MSM_WARP_SIZE;
     const uint32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
     const uint32_t valid_buckets_count = buckets_count - 1;
     const uint32_t valid_threads = low_windows_count * valid_buckets_count;
