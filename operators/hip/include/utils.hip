@@ -29,6 +29,11 @@ inline void hip_assert(hipError_t code, const char *file, int line) {
       std::abort();
    }
 }
+inline void profile_synchronize(bool enabled) {
+   if (!enabled) return;
+   HIP_CHECK(hipDeviceSynchronize());
+   HIP_CHECK(hipGetLastError());
+}
 
 template<typename T>
 __device__ __host__ void print_mem(const T& val) {

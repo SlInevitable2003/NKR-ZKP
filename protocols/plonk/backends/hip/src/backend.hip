@@ -6,6 +6,7 @@
 
 #include "libff/common/utils.hpp"
 #include "nkr/operators/hip.hpp"
+#include "nkr/operators/msm_window.hpp"
 #include "plonk/transcript.hpp"
 #include "profile.hpp"
 
@@ -17,20 +18,6 @@ using namespace alt_bn128;
 enum FixedPolynomial : std::size_t {
     QL, QR, QM, QO, QC, SIGMA1, SIGMA2, SIGMA3, FIXED_POLYNOMIALS
 };
-
-unsigned choose_window_bits(const std::size_t terms)
-{
-    if (terms <= 4096) return 8;
-    if (terms <= 65536) return 11;
-    return 15;
-}
-
-void profile_synchronize()
-{
-    if (!profiling_enabled()) return;
-    HIP_CHECK(hipDeviceSynchronize());
-    HIP_CHECK(hipGetLastError());
-}
 
 VerificationKey verification_key_from(const ProvingKey &key)
 {
@@ -89,7 +76,7 @@ public:
     explicit HipProveLayout(const ProvingKey &key)
         : n(key.domain.domain_size),
           quotient_size(key.domain.quotient_domain_size),
-          commitment_buckets(n, choose_window_bits(n)),
+          commitment_buckets(n, operators::choose_window_bits(n)),
           domain_ntt(n, key.omegas.data(),
                      key.ntt.domain_coset_powers.data(),
                      key.ntt.domain_inverse_omegas.data(),
@@ -98,7 +85,7 @@ public:
                        key.ntt.quotient_coset_powers.data(),
                        key.ntt.quotient_inverse_omegas.data(),
                        key.ntt.quotient_inverse_coset_powers.data()),
-          commitment_msm(n, choose_window_bits(n)),
+          commitment_msm(n, operators::choose_window_bits(n)),
           product_scan(n),
           polynomial_evaluation(n + 3),
           synthetic_division(n + 3)
@@ -260,12 +247,12 @@ public:
         {
             ProfileScope stage("plonk.hip.prepare.initialize_layout");
             prepared_layout = std::make_unique<HipProveLayout>(key);
-            profile_synchronize();
+            profile_synchronize(profiling_enabled());
         }
         {
             ProfileScope stage("plonk.hip.prepare.upload_key");
             upload_key(*prepared_layout, key);
-            profile_synchronize();
+            profile_synchronize(profiling_enabled());
         }
     }
 
@@ -288,7 +275,7 @@ public:
         {
             ProfileScope stage("plonk.hip.prove.upload_witness");
             upload_witness(layout, witness);
-            profile_synchronize();
+            profile_synchronize(profiling_enabled());
         }
 
         Scalar beta = Scalar::zero(), gamma = Scalar::zero();
@@ -316,7 +303,7 @@ public:
                         device_value<fr_t>(linear_blind),
                         device_value<fr_t>(constant_blind));
                 }
-                profile_synchronize();
+                profile_synchronize(profiling_enabled());
             }
             {
                 ProfileScope stage("plonk.hip.prove.round1.wire_msm");
@@ -353,12 +340,12 @@ public:
                     device_value<fr_t>(key.domain.k_2),
                     layout.permutation_numerator,
                     layout.permutation_denominator, n);
-                profile_synchronize();
+                profile_synchronize(profiling_enabled());
             }
             {
                 ProfileScope stage("plonk.hip.prove.round2.pointwise_inverse");
                 pointwise_inverse(layout.permutation_denominator, n);
-                profile_synchronize();
+                profile_synchronize(profiling_enabled());
             }
             {
                 ProfileScope stage("plonk.hip.prove.round2.grand_product");
@@ -388,7 +375,7 @@ public:
                         if (i >= count) return;
                         z[i] = i == 0 ? fr_t::one() : prefix[i - 1];
                     }, layout.permutation_numerator, layout.z_evaluations, n);
-                profile_synchronize();
+                profile_synchronize(profiling_enabled());
             }
             {
                 ProfileScope stage("plonk.hip.prove.round2.z_intt_blinding");
@@ -411,7 +398,7 @@ public:
                     coefficients[size + 2] += quadratic;
                 }, layout.z_coefficients, n, device_value<fr_t>(quadratic),
                     device_value<fr_t>(linear), device_value<fr_t>(constant));
-                profile_synchronize();
+                profile_synchronize(profiling_enabled());
             }
             {
                 ProfileScope stage("plonk.hip.prove.round2.z_msm");
@@ -473,7 +460,7 @@ public:
                     quotient_size);
                 pointwise_inverse(layout.quotient_denominators,
                                   2 * quotient_size);
-                profile_synchronize();
+                profile_synchronize(profiling_enabled());
             }
             {
                 ProfileScope stage("plonk.hip.prove.round3.quotient_evaluations");
@@ -534,7 +521,7 @@ public:
                     device_value<fr_t>(key.domain.k_2),
                     device_value<fr_t>(n_inverse), omega_shift,
                     layout.quotient_evaluations, quotient_size);
-                profile_synchronize();
+                profile_synchronize(profiling_enabled());
             }
             {
                 ProfileScope stage("plonk.hip.prove.round3.quotient_icntt");
@@ -562,7 +549,7 @@ public:
                 }, layout.t_parts[0], layout.t_parts[1], layout.t_parts[2],
                     part_size, device_value<fr_t>(first),
                     device_value<fr_t>(second));
-                profile_synchronize();
+                profile_synchronize(profiling_enabled());
             }
             {
                 ProfileScope stage("plonk.hip.prove.round3.quotient_msm");
@@ -716,7 +703,7 @@ public:
                     layout.fixed_coefficients[SIGMA1],
                     layout.fixed_coefficients[SIGMA2], layout.batching_powers,
                     layout.batched_polynomial, n);
-                profile_synchronize();
+                profile_synchronize(profiling_enabled());
             }
             {
                 ProfileScope stage("plonk.hip.prove.round5.synthetic_division");
@@ -726,7 +713,7 @@ public:
                 layout.synthetic_division.divide(
                     layout.z_coefficients, n + 3, zeta_omega,
                     layout.opening_polynomials[1]);
-                profile_synchronize();
+                profile_synchronize(profiling_enabled());
             }
             {
                 ProfileScope stage("plonk.hip.prove.round5.opening_msm");

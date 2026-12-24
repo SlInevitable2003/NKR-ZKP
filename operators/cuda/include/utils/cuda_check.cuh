@@ -10,5 +10,10 @@ inline void gpuAssert(cudaError_t code, const char *file, int line) {
       exit(code);
    }
 }
+inline void profile_synchronize(bool enabled) {
+   if (!enabled) return;
+   CUDA_CHECK(cudaDeviceSynchronize());
+   CUDA_CHECK(cudaGetLastError());
+}
 
 void check_gpu_ptr(void* ptr);

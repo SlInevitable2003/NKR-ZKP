@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "device.hpp"
+#include "nkr/operators/msm_window.hpp"
 #include "profile.hpp"
 #include "libff/common/utils.hpp"
 
@@ -13,25 +14,6 @@ namespace nkr::groth16 {
 namespace {
 
 using namespace alt_bn128;
-
-unsigned choose_window_bits(std::size_t terms)
-{
-    // The imported implementation allocates one bucket table per MSM.  A fixed
-    // window is wasteful for small circuits and can consume several GiB across
-    // the five simultaneous contexts used by Groth16 proving.  Large circuits
-    // use a wider 15-bit window: keys stay below 2^15, which fits the uint16_t
-    // key type used by the bucket pass.
-    if (terms <= 4096) return 8;
-    if (terms <= 65536) return 11;
-    return 15;
-}
-
-void profile_synchronize()
-{
-    if (!profiling_enabled()) return;
-    CUDA_CHECK(cudaDeviceSynchronize());
-    CUDA_CHECK(cudaGetLastError());
-}
 
 class CudaSetupLayout {
 public:
@@ -81,15 +63,15 @@ public:
 
     CudaProveLayout(std::size_t variables, std::size_t constraints,
                     CsrMatrix<Scalar> *matrices[3], Scalar omega)
-        : witness_buckets(variables + 1, choose_window_bits(variables + 1)),
-          quotient_buckets(constraints, choose_window_bits(constraints)),
+        : witness_buckets(variables + 1, operators::choose_window_bits(variables + 1)),
+          quotient_buckets(constraints, operators::choose_window_bits(constraints)),
           spmvm(constraints, variables + 1, matrices),
           ntt(constraints, omega, Scalar::multiplicative_generator),
-          a_msm(variables + 1, choose_window_bits(variables + 1)),
-          b_g1_msm(variables + 1, choose_window_bits(variables + 1)),
-          l_msm(variables + 1, choose_window_bits(variables + 1)),
-          h_msm(constraints, choose_window_bits(constraints)),
-          b_g2_msm(variables + 1, choose_window_bits(variables + 1))
+          a_msm(variables + 1, operators::choose_window_bits(variables + 1)),
+          b_g1_msm(variables + 1, operators::choose_window_bits(variables + 1)),
+          l_msm(variables + 1, operators::choose_window_bits(variables + 1)),
+          h_msm(constraints, operators::choose_window_bits(constraints)),
+          b_g2_msm(variables + 1, operators::choose_window_bits(variables + 1))
     {
         arena.register_alloc(polynomials[0], constraints);
         arena.register_alloc(polynomials[1], constraints);
@@ -228,7 +210,7 @@ public:
                 variables, rows, matrices,
                 reinterpret_cast<const Scalar *>(forward_roots_of_unity)[
                     libff::log2(rows)]);
-            profile_synchronize();
+            profile_synchronize(profiling_enabled());
         }
         {
             ProfileScope stage("groth16.cuda.prepare.upload_key");
@@ -237,7 +219,7 @@ public:
             prepared_layout->l_msm.load_bases(pk.l_query.data());
             prepared_layout->h_msm.load_bases(pk.h_query.data());
             prepared_layout->b_g2_msm.load_bases(pk.b_g2_query.data());
-            profile_synchronize();
+            profile_synchronize(profiling_enabled());
         }
     }
 
@@ -251,7 +233,7 @@ public:
             ProfileScope stage("groth16.cuda.prove.r1cs_matrix_vector");
             layout.witness_buckets.load_scalars(witness.data());
             layout.spmvm.spmvm(layout.witness_buckets.scalars, layout.polynomials);
-            profile_synchronize();
+            profile_synchronize(profiling_enabled());
         }
         {
             ProfileScope stage("groth16.cuda.prove.quotient_polynomial");
@@ -261,7 +243,7 @@ public:
             layout.ntt.A_times_B_minus_C_divided_by_Z(layout.polynomials[0], layout.polynomials[1], layout.polynomials[2]);
             layout.ntt.coset_intt(layout.polynomials[0]);
             layout.quotient_buckets.load_scalars(layout.polynomials[0]);
-            profile_synchronize();
+            profile_synchronize(profiling_enabled());
         }
         {
             ProfileScope stage("groth16.cuda.prove.witness_msms");
@@ -270,13 +252,13 @@ public:
             layout.b_g1_msm.msm(layout.witness_buckets, &proof.bs1);
             layout.l_msm.msm(layout.witness_buckets, &proof.zk);
             layout.b_g2_msm.msm(layout.witness_buckets, &proof.bs2);
-            profile_synchronize();
+            profile_synchronize(profiling_enabled());
         }
         {
             ProfileScope stage("groth16.cuda.prove.quotient_msm");
             layout.quotient_buckets.process();
             layout.h_msm.msm(layout.quotient_buckets, &proof.qz);
-            profile_synchronize();
+            profile_synchronize(profiling_enabled());
         }
     }
 };

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "device.hpp"
+#include "nkr/operators/msm_window.hpp"
 #include "profile.hpp"
 #include "libff/common/utils.hpp"
 
@@ -13,20 +14,6 @@ namespace nkr::groth16 {
 namespace {
 
 using namespace alt_bn128;
-
-unsigned choose_window_bits(std::size_t terms)
-{
-    if (terms <= 4096) return 8;
-    if (terms <= 65536) return 11;
-    return 15;
-}
-
-void profile_synchronize()
-{
-    if (!profiling_enabled()) return;
-    HIP_CHECK(hipDeviceSynchronize());
-    HIP_CHECK(hipGetLastError());
-}
 
 class HipSetupLayout {
 public:
@@ -87,13 +74,13 @@ public:
 
     HipProveLayout(std::size_t variables, std::size_t constraints,
                    CsrMatrix<Scalar> *matrices[3], Scalar omega)
-        : witness_buckets(variables + 1, choose_window_bits(variables + 1)),
-          quotient_buckets(constraints, choose_window_bits(constraints)),
+        : witness_buckets(variables + 1, operators::choose_window_bits(variables + 1)),
+          quotient_buckets(constraints, operators::choose_window_bits(constraints)),
           spmvm(constraints, variables + 1, matrices),
           ntt(constraints, omega, Scalar::multiplicative_generator),
-          sparse_g1(variables + 1, choose_window_bits(variables + 1)),
-          dense_g1(constraints, choose_window_bits(constraints)),
-          sparse_g2(variables + 1, choose_window_bits(variables + 1))
+          sparse_g1(variables + 1, operators::choose_window_bits(variables + 1)),
+          dense_g1(constraints, operators::choose_window_bits(constraints)),
+          sparse_g2(variables + 1, operators::choose_window_bits(variables + 1))
     {
         arena.register_alloc(polynomials[0], constraints);
         arena.register_alloc(polynomials[1], constraints);
@@ -282,7 +269,7 @@ public:
                 variables, rows, matrices,
                 reinterpret_cast<const Scalar *>(forward_roots_of_unity)[
                     libff::log2(rows)]);
-            profile_synchronize();
+            profile_synchronize(profiling_enabled());
         }
         {
             ProfileScope stage("groth16.hip.prepare.upload_key");
@@ -291,7 +278,7 @@ public:
             prepared_layout->sparse_g1.load_bases(pk.l_query.data(), true, 2);
             prepared_layout->dense_g1.load_bases(pk.h_query.data());
             prepared_layout->sparse_g2.load_bases(pk.b_g2_query.data());
-            profile_synchronize();
+            profile_synchronize(profiling_enabled());
         }
     }
 
@@ -305,7 +292,7 @@ public:
             ProfileScope stage("groth16.hip.prove.r1cs_matrix_vector");
             layout.witness_buckets.load_scalars(witness.data());
             layout.spmvm.spmvm(layout.witness_buckets.scalars, layout.polynomials);
-            profile_synchronize();
+            profile_synchronize(profiling_enabled());
         }
         {
             ProfileScope stage("groth16.hip.prove.quotient_polynomial");
@@ -315,7 +302,7 @@ public:
             layout.ntt.A_times_B_minus_C_divided_by_Z(layout.polynomials[0], layout.polynomials[1], layout.polynomials[2]);
             layout.ntt.coset_intt(layout.polynomials[0]);
             layout.quotient_buckets.load_scalars(layout.polynomials[0]);
-            profile_synchronize();
+            profile_synchronize(profiling_enabled());
         }
         {
             ProfileScope stage("groth16.hip.prove.witness_msms");
@@ -324,13 +311,13 @@ public:
             layout.sparse_g1.msm(layout.witness_buckets, &proof.bs1, 1);
             layout.sparse_g1.msm(layout.witness_buckets, &proof.zk, 2);
             layout.sparse_g2.msm(layout.witness_buckets, &proof.bs2);
-            profile_synchronize();
+            profile_synchronize(profiling_enabled());
         }
         {
             ProfileScope stage("groth16.hip.prove.quotient_msm");
             layout.quotient_buckets.process();
             layout.dense_g1.msm(layout.quotient_buckets, &proof.qz);
-            profile_synchronize();
+            profile_synchronize(profiling_enabled());
         }
     }
 };
