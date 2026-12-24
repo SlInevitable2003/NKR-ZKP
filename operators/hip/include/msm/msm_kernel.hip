@@ -2,15 +2,8 @@
 
 #include "msm/msm_common.hip"
 
-// gfx936 uses 64-lane wavefronts: a 256-thread block is 4 waves, so the CUDA
-// 3-block/SM configuration only exposes 12 waves/CU. 6 blocks/CU keeps
-// 24 waves/CU, matching the CUDA implementation's wave depth.
-#ifndef DCU_MSM_BLOCK_SIZE
 #define DCU_MSM_BLOCK_SIZE 256
-#endif
-#ifndef DCU_MSM_BLOCKS_PER_CU
-#define DCU_MSM_BLOCKS_PER_CU 6
-#endif
+#define DCU_MSM_BLOCKS_PER_CU 3
 
 // CUDA assigns buckets dynamically to warps and uses a warp broadcast for the
 // task id. DCU uses a static grid-stride assignment instead, so every lane
