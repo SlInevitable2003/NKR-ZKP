@@ -208,18 +208,24 @@ private:
                 ++i; qad_row(&odd[2*i], &even[2*i+2], &a[i+1], a[i], n-i);
             }
 
-            uint64_t top_pair = (uint64_t)a[n-1] * a[n-3];
-            even[2*n-4] = (uint32_t)top_pair;
-            even[2*n-3] = (uint32_t)(top_pair >> 32);
+            asm (
+                "v_mul_lo_u32 %0, %2, %3\n\t"
+                "v_mul_hi_u32 %1, %2, %3"
+                : "=v"(even[2*n-4]), "=v"(even[2*n-3])
+                : "v"(a[n-1]), "v"(a[n-3])
+            );
             uint64_t p = (uint64_t)a[n-2] * a[n-3];
             uint32_t carry = 0;
             odd[2*n-6] = __builtin_addc((uint32_t)p, odd[2*n-6], 0, &carry);
             odd[2*n-5] = __builtin_addc((uint32_t)(p >> 32), odd[2*n-5], carry, &carry); 
             even[2*n-3] += carry;
             
-            uint64_t tail_pair = (uint64_t)a[n-1] * a[n-2];
-            odd[2*n-4] = (uint32_t)tail_pair;
-            odd[2*n-3] = (uint32_t)(tail_pair >> 32);
+            asm (
+                "v_mul_lo_u32 %0, %2, %3\n\t"
+                "v_mul_hi_u32 %1, %2, %3"
+                : "=v"(odd[2*n-4]), "=v"(odd[2*n-3])
+                : "v"(a[n-1]), "v"(a[n-2])
+            );
             
             carry = cadd_n(&even[2], &odd[1], 2*n-4);
             even[2*n-2] = odd[2*n-3] + carry;
