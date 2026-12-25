@@ -20,6 +20,16 @@
 
 CUDA 和 HIP 共用接口约定和测试向量，但不共用内核源码。二者在启动策略、归约方式、内存 API 和性能调优方面差异较大，使用宏强行统一源码反而会增加维护难度。面向 DCU 的 HIP 路径不得依赖硬件进位链、warp shuffle 或 cooperative groups；当前以朴素大整数、普通 kernel 和共享内存归约作为兼容性基线。
 
+MSM 默认使用有符号窗口（Booth 重编码）：`BucketContext` 与 `MSMContext` 的
+`signed_windows` 参数默认为 `true`，窗口幅值作为排序键，符号位写入索引的最高位；
+传 `false` 可恢复无符号窗口。CUDA 与 HIP 的桶内累加 kernel 都用二维 grid 的
+`blockIdx.y` 展开低窗口，把按 low window 循环启动的多个 kernel 合并为一次启动。
+CUDA 与 HIP 的 `MSMContext` 接口保持一致；`MSMContext::msm()` 不隐式执行桶预处理，
+调用方需先调用 `BucketContext::process()`。HIP 的桶任务通过原子操作动态领取，领取
+结果经共享内存在块内广播，不依赖 warp shuffle。
+`LargeMSMContext` 目前仍只支持无符号窗口，配对使用时需向 `BucketContext` 显式传
+`false`（`largemsm-test` 即如此构造）。
+
 以下操作属于公共算子层：
 
 - BN254 基域和扩域运算；

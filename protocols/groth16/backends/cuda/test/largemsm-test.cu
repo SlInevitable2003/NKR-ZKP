@@ -117,7 +117,7 @@ struct MSMGPULayout {
     LargeMSMContext<fr_t, g1_t::affine_t, g1_t, g1_bucket_t, libff::Fr<ppT>, libff::G1<ppT>> msm_ctx;
     BucketContext<fr_t, libff::Fr<ppT>> bkt_ctx;
 
-    MSMGPULayout(size_t scale, size_t window_bits, size_t elastic, size_t tile_count) : msm_ctx(scale, window_bits, elastic, tile_count), bkt_ctx(scale, window_bits) {}
+    MSMGPULayout(size_t scale, size_t window_bits, size_t elastic, size_t tile_count) : msm_ctx(scale, window_bits, elastic, tile_count), bkt_ctx(scale, window_bits, false) {}
 };
 
 void cuda_msm_setup(const vector<libff::Fr<ppT>> &scalars, const vector<libff::G1<ppT>> &points, MSMGPULayout &gpu_layout)

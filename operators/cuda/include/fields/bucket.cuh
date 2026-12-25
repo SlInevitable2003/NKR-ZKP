@@ -1,4 +1,5 @@
 #pragma once
+#include "msm/msm_common.cuh"
 #include "utils/arena.cuh"
 #include "utils/arith.cuh"
 #include "utils/cuda_check.cuh"
@@ -29,10 +30,11 @@ public:
 
     size_t scale;
     size_t window_bits;
+    bool signed_windows;
     size_t windows_count, buckets_count;
 
-    BucketContext(size_t scale_, size_t window_bits_) 
-    : scale(scale_), window_bits(window_bits_), windows_count(ceil_div(FieldT::nbits, window_bits)), buckets_count(1 << window_bits)
+    BucketContext(size_t scale_, size_t window_bits_, bool signed_windows_ = true)
+    : scale(scale_), window_bits(window_bits_), signed_windows(signed_windows_), windows_count(ceil_div(FieldT::nbits + signed_windows_, window_bits_)), buckets_count((1 << (window_bits_ - signed_windows_)) + signed_windows_)
     {
         arena.register_alloc(scalars, scale);
         arena.register_alloc(window_scalars_as_keys, windows_count * scale);
@@ -61,6 +63,7 @@ public:
         if (extraction) {
             size_t scale = this->scale;
             size_t window_bits = this->window_bits;
+            bool signed_windows = this->signed_windows;
             size_t windows_count = this->windows_count;
             const size_t item_per_thread = sizeof(FieldT) / sizeof(uint32_t), block_size = 256;
             // assert((scale & (scale - 1)) == 0 && "scale must be a power of 2");
@@ -84,9 +87,19 @@ public:
 
                 if (idx < scale) {
                     for (int j = 0; j < windows_count; j++) {
-                        key_t key = get_window_by_ptr(scalars + idx, j * window_bits, window_bits);
-                        keys[j * scale + idx] = key;
-                        vals[j * scale + idx] = idx;
+                        const uint32_t offset = j * window_bits;
+                        uint32_t magnitude = 0, index = idx;
+                        if (signed_windows) {
+                            const uint32_t overlap = (j == 0) ? get_window_by_ptr(scalars + idx, 0, window_bits) << 1 : get_window_by_ptr(scalars + idx, offset - 1, window_bits + 1);
+                            const uint32_t sign = overlap >> window_bits;
+                            const int32_t digit = int32_t((overlap + 1) >> 1) - int32_t(sign << window_bits);
+                            magnitude = digit < 0 ? -digit : digit;
+                            if (digit < 0) index |= 1u << 31;
+                        } else {
+                            magnitude = get_window_by_ptr(scalars + idx, offset, window_bits);
+                        }
+                        keys[j * scale + idx] = key_t(magnitude);
+                        vals[j * scale + idx] = index;
                     }
                 }
             }, scalars, window_scalars_as_keys, indices_as_vals);

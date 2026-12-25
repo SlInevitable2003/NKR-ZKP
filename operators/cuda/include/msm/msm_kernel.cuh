@@ -13,9 +13,10 @@ template<typename AffT, typename XYZZT>
 __global__ __launch_bounds__(GA_BLK_SIZ, IBA_BLK_PER_SM) void intra_bucket_accumulation(
     uint32_t *bucket_off, uint32_t *indices, AffT *points, XYZZT *bucket_sum_WWR,
     uint32_t buckets_count, uint32_t windows_count, uint32_t scale, uint32_t last_window_buckets_count,
-    uint32_t lo_windows_count, uint32_t lo_window_id,
+    uint32_t lo_windows_count,
     uint32_t *g_task_id
 ) {
+    uint32_t lo_window_id = blockIdx.y;
     uint32_t valid_buckets_count = buckets_count - 1;
 
     namespace cg = cooperative_groups;
@@ -45,9 +46,12 @@ __global__ __launch_bounds__(GA_BLK_SIZ, IBA_BLK_PER_SM) void intra_bucket_accum
             AffT incr;
             for (uint32_t i = start + lane_id; i < end; i += 32) {
                 uint32_t j = indices[window_id * scale + i];
+                bool negative = (j & 0x80000000u) != 0;
+                j &= 0x7fffffffu;
                 // const uint32_t* raw_ptr = reinterpret_cast<const uint32_t*>(ptr + j);
                 // for (int k = 0; k < sizeof(AffT) / sizeof(uint32_t); k++) ((uint32_t*)&incr)[k] = __ldg(raw_ptr + k);
                 incr = ptr[j];
+                incr.cneg(negative);
 #ifdef WRONG_FOR_SPEED
                 acc.pacc(incr);
 #else

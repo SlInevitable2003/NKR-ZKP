@@ -66,9 +66,9 @@ public:
     BucketContext<fr_t, Scalar> witness_buckets, quotient_buckets;
     spMVMContext<fr_t, Scalar, 3> spmvm;
     NTTContext<fr_t, Scalar> ntt;
-    MSMContext<fr_t, g1_t::affine_t, g1_t, g1_bucket_t, Scalar, G1, false, 3> sparse_g1;
-    MSMContext<fr_t, g1_t::affine_t, g1_t, g1_bucket_t, Scalar, G1> dense_g1;
-    MSMContext<fr_t, g2_t::affine_t, g2_t, g2_bucket_t, Scalar, G2, true> sparse_g2;
+    MSMContext<fr_t, g1_t::affine_t, g1_t, g1_bucket_t, Scalar, G1> a_msm, b_g1_msm, l_msm;
+    MSMContext<fr_t, g1_t::affine_t, g1_t, g1_bucket_t, Scalar, G1> h_msm;
+    MSMContext<fr_t, g2_t::affine_t, g2_t, g2_bucket_t, Scalar, G2> b_g2_msm;
     fr_t *polynomials[3];
     TypedGpuArena arena;
 
@@ -78,9 +78,11 @@ public:
           quotient_buckets(constraints, operators::choose_window_bits(constraints)),
           spmvm(constraints, variables + 1, matrices),
           ntt(constraints, omega, Scalar::multiplicative_generator),
-          sparse_g1(variables + 1, operators::choose_window_bits(variables + 1)),
-          dense_g1(constraints, operators::choose_window_bits(constraints)),
-          sparse_g2(variables + 1, operators::choose_window_bits(variables + 1))
+          a_msm(variables + 1, operators::choose_window_bits(variables + 1)),
+          b_g1_msm(variables + 1, operators::choose_window_bits(variables + 1)),
+          l_msm(variables + 1, operators::choose_window_bits(variables + 1)),
+          h_msm(constraints, operators::choose_window_bits(constraints)),
+          b_g2_msm(variables + 1, operators::choose_window_bits(variables + 1))
     {
         arena.register_alloc(polynomials[0], constraints);
         arena.register_alloc(polynomials[1], constraints);
@@ -273,11 +275,11 @@ public:
         }
         {
             ProfileScope stage("groth16.hip.prepare.upload_key");
-            prepared_layout->sparse_g1.load_bases(pk.a_query.data(), true, 0);
-            prepared_layout->sparse_g1.load_bases(pk.b_g1_query.data(), true, 1);
-            prepared_layout->sparse_g1.load_bases(pk.l_query.data(), true, 2);
-            prepared_layout->dense_g1.load_bases(pk.h_query.data());
-            prepared_layout->sparse_g2.load_bases(pk.b_g2_query.data());
+            prepared_layout->a_msm.load_bases(pk.a_query.data());
+            prepared_layout->b_g1_msm.load_bases(pk.b_g1_query.data());
+            prepared_layout->l_msm.load_bases(pk.l_query.data());
+            prepared_layout->h_msm.load_bases(pk.h_query.data());
+            prepared_layout->b_g2_msm.load_bases(pk.b_g2_query.data());
             profile_synchronize(profiling_enabled());
         }
     }
@@ -307,16 +309,16 @@ public:
         {
             ProfileScope stage("groth16.hip.prove.witness_msms");
             layout.witness_buckets.process();
-            layout.sparse_g1.msm(layout.witness_buckets, &proof.ar, 0);
-            layout.sparse_g1.msm(layout.witness_buckets, &proof.bs1, 1);
-            layout.sparse_g1.msm(layout.witness_buckets, &proof.zk, 2);
-            layout.sparse_g2.msm(layout.witness_buckets, &proof.bs2);
+            layout.a_msm.msm(layout.witness_buckets, &proof.ar);
+            layout.b_g1_msm.msm(layout.witness_buckets, &proof.bs1);
+            layout.l_msm.msm(layout.witness_buckets, &proof.zk);
+            layout.b_g2_msm.msm(layout.witness_buckets, &proof.bs2);
             profile_synchronize(profiling_enabled());
         }
         {
             ProfileScope stage("groth16.hip.prove.quotient_msm");
             layout.quotient_buckets.process();
-            layout.dense_g1.msm(layout.quotient_buckets, &proof.qz);
+            layout.h_msm.msm(layout.quotient_buckets, &proof.qz);
             profile_synchronize(profiling_enabled());
         }
     }

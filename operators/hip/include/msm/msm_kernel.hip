@@ -5,9 +5,9 @@
 #define DCU_MSM_BLOCK_SIZE 256
 #define DCU_MSM_BLOCKS_PER_CU 3
 
-// CUDA assigns buckets dynamically to warps and uses a warp broadcast for the
-// task id. DCU uses a static grid-stride assignment instead, so every lane
-// derives the same bucket id without relying on warp collectives.
+// Buckets are claimed dynamically, one atomic per warp. The claimed bucket
+// ids are published through shared memory and read back after a block barrier,
+// so no warp-shuffle or warp-synchronous primitive is required.
 template <typename AffT, typename XYZZT>
 __global__ __launch_bounds__(DCU_MSM_BLOCK_SIZE, DCU_MSM_BLOCKS_PER_CU)
 void dcu_intra_bucket_accumulation(
@@ -15,40 +15,56 @@ void dcu_intra_bucket_accumulation(
     const AffT *points, XYZZT *bucket_sums_per_lane,
     uint32_t buckets_count, uint32_t windows_count, uint32_t scale,
     uint32_t last_window_buckets_count, uint32_t low_windows_count,
-    uint32_t low_window)
+    uint32_t *g_task_id)
 {
+    const uint32_t low_window = blockIdx.y;
     constexpr uint32_t warp_size = 32;
     constexpr uint32_t warps_per_block = DCU_MSM_BLOCK_SIZE / warp_size;
     const uint32_t lane = threadIdx.x % warp_size;
     const uint32_t warp_in_block = threadIdx.x / warp_size;
-    const uint32_t first_bucket =
-        blockIdx.x * warps_per_block + warp_in_block;
-    const uint32_t bucket_stride = gridDim.x * warps_per_block;
     const uint32_t valid_buckets_count = buckets_count - 1;
+    __shared__ uint32_t bucket_claim[warps_per_block];
 
-    for (uint32_t bucket = first_bucket; bucket < valid_buckets_count;
-         bucket += bucket_stride) {
-        XYZZT sum;
-        sum.inf();
-        const AffT *window_points = points;
-        const uint32_t current_windows_count =
-            windows_count - (bucket >= last_window_buckets_count - 1);
-        for (uint32_t window = low_window; window < current_windows_count;
-             window += low_windows_count, window_points += scale) {
-            const uint32_t start =
-                bucket_offsets[window * buckets_count + bucket];
-            const uint32_t end =
-                bucket_offsets[window * buckets_count + bucket + 1];
-            for (uint32_t position = start + lane; position < end;
-                 position += warp_size) {
-                AffT point = window_points[
-                    indices[window * scale + position]];
-                sum.pacc(point);
+    for (;;) {
+        if (lane == 0)
+            bucket_claim[warp_in_block] =
+                atomicAdd(&g_task_id[low_window], 1u);
+        __syncthreads();
+
+        const uint32_t bucket = bucket_claim[warp_in_block];
+        if (bucket < valid_buckets_count) {
+            XYZZT sum;
+            sum.inf();
+            const AffT *window_points = points;
+            const uint32_t current_windows_count =
+                windows_count - (bucket >= last_window_buckets_count - 1);
+            for (uint32_t window = low_window; window < current_windows_count;
+                 window += low_windows_count, window_points += scale) {
+                const uint32_t start =
+                    bucket_offsets[window * buckets_count + bucket];
+                const uint32_t end =
+                    bucket_offsets[window * buckets_count + bucket + 1];
+                for (uint32_t position = start + lane; position < end;
+                     position += warp_size) {
+                    uint32_t index = indices[window * scale + position];
+                    const bool negative = (index & 0x80000000u) != 0;
+                    index &= 0x7fffffffu;
+                    AffT point = window_points[index];
+                    point.cneg(negative);
+                    sum.pacc(point);
+                }
             }
+            bucket_sums_per_lane[
+                low_window * buckets_count * warp_size +
+                bucket * warp_size + lane] = sum;
         }
-        bucket_sums_per_lane[
-            low_window * buckets_count * warp_size +
-            bucket * warp_size + lane] = sum;
+
+        bool any_valid = false;
+        #pragma unroll
+        for (uint32_t w = 0; w < warps_per_block; ++w)
+            any_valid |= (bucket_claim[w] < valid_buckets_count);
+        __syncthreads();
+        if (!any_valid) break;
     }
 }
 

@@ -28,13 +28,14 @@ class MSMContext {
 public:
     size_t scale;
     size_t window_bits;
+    bool signed_windows;
     size_t windows_count, buckets_count;
     
     size_t lo_windows_count;
 
-    MSMContext(size_t scale, size_t window_bits)
-        : scale(scale), window_bits(window_bits),
-        windows_count(ceil_div(FieldT::nbits, window_bits)), buckets_count(1 << window_bits),
+    MSMContext(size_t scale, size_t window_bits, bool signed_windows = true)
+        : scale(scale), window_bits(window_bits), signed_windows(signed_windows),
+        windows_count(ceil_div(FieldT::nbits + signed_windows, window_bits)), buckets_count((1 << (window_bits - signed_windows)) + signed_windows),
         lo_windows_count(ceil_div(windows_count, elastic))
     {
         arena.register_alloc(bases, elastic * scale);
@@ -84,19 +85,19 @@ public:
         cudaStream_t stream;
         cudaStreamCreate(&stream);
 
-        size_t last_window_bits = (FieldT::nbits % window_bits != 0) ? (FieldT::nbits % window_bits) : window_bits;
-        size_t last_window_buckets_count = 1 << last_window_bits;
+        size_t effective_bits = FieldT::nbits + signed_windows;
+        size_t last_window_bits = (effective_bits % window_bits != 0) ? (effective_bits % window_bits) : window_bits;
+        size_t last_window_buckets_count = (1 << (last_window_bits - signed_windows)) + signed_windows;
         size_t valid_buckets_count = buckets_count - 1;
 
         cudaMemset(g_task_id, 0, lo_windows_count * sizeof(uint32_t));
-        for (size_t i = 0; i < lo_windows_count; i++) {
-            (intra_bucket_accumulation<AffT, XYZZT>)<<<gpu.sm_count * IBA_BLK_PER_SM, GA_BLK_SIZ, 0, stream>>>(
-                bkt_ctx.buckets_off, bkt_ctx.indices_as_vals, bases, buckets_sum_WWR, 
-                buckets_count, windows_count, scale, last_window_buckets_count, 
-                lo_windows_count, i,
-                g_task_id
-            );
-        }
+        dim3 intra_grid(gpu.sm_count * IBA_BLK_PER_SM, lo_windows_count);
+        (intra_bucket_accumulation<AffT, XYZZT>)<<<intra_grid, GA_BLK_SIZ, 0, stream>>>(
+            bkt_ctx.buckets_off, bkt_ctx.indices_as_vals, bases, buckets_sum_WWR,
+            buckets_count, windows_count, scale, last_window_buckets_count,
+            lo_windows_count,
+            g_task_id
+        );
 
         warp_reduce<<<ceil_div(lo_windows_count * valid_buckets_count, GA_BLK_SIZ), GA_BLK_SIZ, 0, stream>>>
             (buckets_sum_WWR, buckets_sum, buckets_count, windows_count, lo_windows_count, last_window_buckets_count);
