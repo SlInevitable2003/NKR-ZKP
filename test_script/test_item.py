@@ -14,8 +14,9 @@ CIRCUITS = {
     "poseidon": ("poseidon 2048", "poseidon_2048", "poseidon -n 1024"),
     "sql": ("sql-aggregate 1024", "sql_aggregate_1024", "sql -n 1024"),
 }
-STARK_THREADS = {"cpu": 1, "cuda": 4, "hip": 3}
-PLATFORMS = {"gpu": ["cpu", "cuda"], "dcu": ["cpu", "hip"], "cpu": ["cpu"]}
+STARK_THREADS = {"cuda": 4, "hip": 3}
+# 暂时只保留加速器测试：GPU 主机跑 CUDA，DCU 主机跑 HIP。
+PLATFORMS = {"gpu": "cuda", "dcu": "hip"}
 CHECKS = {
     "groth16": [("验证", r"Proof verification succeeded\.")],
     "plonk": [("验证", r"Proof verification succeeded\.")],
@@ -48,11 +49,11 @@ def gen_cmds() -> list[str]:
             for p in ("groth16", "plonk") for c in CIRCUITS]
 
 
-def setup_cmds(backends: list[str]) -> list[str]:
-    accel = next((b for b in backends if b != "cpu"), "cpu")
+def setup_cmds(accel: str) -> list[str]:
     cmds = [f"{BINS['groth16']}/groth16-setup --profile --backend {accel} {CIRCUITS[c][1]}.bin"
             for c in CIRCUITS]
-    cmds += [f"{BINS['plonk']}/plonk-setup --profile --backend cpu {CIRCUITS[c][1]}.bin"
+    # PLONK 的 CUDA/HIP Setup 内部委托 CPU 实现，这里仍走加速器后端入口。
+    cmds += [f"{BINS['plonk']}/plonk-setup --profile --backend {accel} {CIRCUITS[c][1]}.bin"
              for c in CIRCUITS]
     return cmds
 
@@ -69,22 +70,20 @@ def case_cmds(protocol: str, circuit: str, backend: str) -> list[tuple[str, str]
 
 
 def build_item_2_1(host: str) -> TestItem:
-    backends = PLATFORMS[host]
+    accel = PLATFORMS[host]
     cases = [
-        TestCase(protocol, circuit, backend, case_cmds(protocol, circuit, backend), CHECKS[protocol])
+        TestCase(protocol, circuit, accel, case_cmds(protocol, circuit, accel), CHECKS[protocol])
         for protocol in ("groth16", "plonk", "stark")
-        for backend in backends
         for circuit in CIRCUITS
     ]
     return TestItem("2.1", "零知识证明硬件加速器支持的算法种类",
                     "Groth16/Plonk/zkSTARK 多协议支持",
-                    gen_cmds() + setup_cmds(backends), cases)
+                    gen_cmds() + setup_cmds(accel), cases)
 
 
 G16 = BINS["groth16"]
 DATA = "build/groth16/data"
 SCALES = [20, 21, 22, 23, 24, 25, 26]
-CPU_REAL_MAX_SCALE = 22
 DENSITIES = ["full", "hybrid", "sparse"]
 
 # key: (gen case 名, 产物 stem 前缀)
@@ -115,8 +114,7 @@ def stem(circuit: str, scale: int, density: str) -> str:
     return base if density == "full" else f"{base}_{density}"
 
 
-def case_cmds_2_2(circuit: str, scale: int, density: str, backends: list[str], cards: int = 1) -> list[tuple[str, str]]:
-    accel = next((b for b in backends if b != "cpu"), "cpu")
+def case_cmds_2_2(circuit: str, scale: int, density: str, accel: str, cards: int = 1) -> list[tuple[str, str]]:
     es = min(scale, 24)
     reps = 1 << (scale - es)
     case, _ = CIRCUIT_SPECS[circuit]
@@ -127,8 +125,6 @@ def case_cmds_2_2(circuit: str, scale: int, density: str, backends: list[str], c
         (f"{G16}/groth16-gen {flag}{case} {param}", "gen"),
         (f"{G16}/groth16-setup --profile --backend {accel} {s}.bin", "setup"),
     ]
-    if scale <= CPU_REAL_MAX_SCALE:
-        cmds += [(f"{G16}/groth16-prove --profile --backend cpu {s}.bin", "prove_cpu")] * reps
     cmds += [(f"{G16}/groth16-prove --profile --backend {accel} {s}.bin", "prove")] * (reps * cards)
     cmds += [
         (f"rm -f {DATA}/{s}.bin {DATA}/{s}.witness.bin {DATA}/{s}.pk.bin "
@@ -138,11 +134,10 @@ def case_cmds_2_2(circuit: str, scale: int, density: str, backends: list[str], c
 
 
 def build_item_2_2(host: str) -> TestItem:
-    backends = PLATFORMS[host]
-    accel = next((b for b in backends if b != "cpu"), "cpu")
+    accel = PLATFORMS[host]
     cases = [
         TestCase("groth16", circuit, accel,
-                 case_cmds_2_2(circuit, scale, density, backends),
+                 case_cmds_2_2(circuit, scale, density, accel),
                  [],
                  density=density, scale=scale,
                  monitor_backend=accel)
@@ -155,11 +150,10 @@ def build_item_2_2(host: str) -> TestItem:
 
 
 def build_item_2_3(host: str) -> TestItem:
-    backends = PLATFORMS[host]
-    accel = next((b for b in backends if b != "cpu"), "cpu")
+    accel = PLATFORMS[host]
     cases = [
         TestCase("groth16", circuit, accel,
-                 case_cmds_2_2(circuit, scale, density, backends, cards=4),
+                 case_cmds_2_2(circuit, scale, density, accel, cards=4),
                  [],
                  density=density, scale=scale,
                  monitor_backend=accel, cards=4)
@@ -177,33 +171,26 @@ DIST_APPS = {"poseidon": "Blockchain", "sql": "vDatabase"}
 DIST_SCALE = 30
 DIST_UNIT_SCALE = 24
 DIST_UNITS = 1 << (DIST_SCALE - DIST_UNIT_SCALE)  # 2^6 个 2^24 拼出 2^30
-DIST_CPU_SCALE = 22
 
 
 def case_cmds_3(circuit: str, accel: str) -> list[tuple[str, str]]:
-    """CPU 基线跑 2^22；集群用 2^24 顺序跑 2^6 次，并行度由报告按卡数折算。"""
+    """集群用 2^24 顺序跑 2^6 次，并行度由报告按卡数折算。"""
     case, _ = CIRCUIT_SPECS[circuit]
-    cpu_stem = stem(circuit, DIST_CPU_SCALE, "full")
     cluster_stem = stem(circuit, DIST_UNIT_SCALE, "full")
     cmds = [
-        (f"{G16}/groth16-gen {case} {SCALE_PARAMS[circuit][DIST_CPU_SCALE]}", "gen"),
-        (f"{G16}/groth16-setup --profile --backend {accel} {cpu_stem}.bin", "setup"),
-        (f"{G16}/groth16-prove --profile --backend cpu {cpu_stem}.bin", "prove_cpu"),
         (f"{G16}/groth16-gen {case} {SCALE_PARAMS[circuit][DIST_UNIT_SCALE]}", "gen"),
         (f"{G16}/groth16-setup --profile --backend {accel} {cluster_stem}.bin", "setup"),
     ]
     cmds += [(f"{G16}/groth16-prove --profile --backend {accel} {cluster_stem}.bin", "prove")] * DIST_UNITS
-    for s in (cpu_stem, cluster_stem):
-        cmds.append((f"rm -f {DATA}/{s}.bin {DATA}/{s}.witness.bin {DATA}/{s}.pk.bin "
-                     f"{DATA}/{s}.vk.bin {DATA}/{s}.proof.bin", "cleanup"))
+    cmds.append((f"rm -f {DATA}/{cluster_stem}.bin {DATA}/{cluster_stem}.witness.bin "
+                 f"{DATA}/{cluster_stem}.pk.bin {DATA}/{cluster_stem}.vk.bin "
+                 f"{DATA}/{cluster_stem}.proof.bin", "cleanup"))
     return cmds
 
 
 def build_item_3(host: str) -> TestItem:
     nodes, cards = DIST_CLUSTER[host]
-    accel = next((b for b in PLATFORMS[host] if b != "cpu"), None)
-    if accel is None:
-        raise ValueError("指标 3 需要 GPU 或 DCU 主机")
+    accel = PLATFORMS[host]
     cases = [
         TestCase("groth16", circuit, accel,
                  case_cmds_3(circuit, accel),

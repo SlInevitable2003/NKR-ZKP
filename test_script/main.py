@@ -20,7 +20,7 @@ def detect_host() -> str:
         return "gpu"
     if shutil.which("rocm-smi") or shutil.which("amd-smi"):
         return "dcu"
-    return "cpu"
+    raise SystemExit("未检测到 GPU 或 DCU 设备；当前脚本只保留 GPU/DCU 测试。")
 
 
 def run_item(item, host: str, write_md) -> None:
@@ -59,9 +59,6 @@ def run_2_3(host: str):
 
 
 def run_3(host: str):
-    if host == "cpu":
-        print("[3] 指标 3 需要 GPU 或 DCU 主机，当前为 CPU 机器")
-        return
     run_item(build_item_3(host), host, Report.write_md_3)
 
 

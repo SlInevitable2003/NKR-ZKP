@@ -5,7 +5,7 @@ import time
 from test_script.monitor import DeviceMonitor, threshold_avg_above_90
 
 # 只取协议级（顶层）的 prove.total：后端还会打印 groth16.cuda.prove.total /
-# plonk.cpu.prove.total 这类嵌套 scope，用 \S* 会把它和顶层一起匹配、累加两次。
+# groth16.hip.prove.total 这类嵌套 scope，用 \S* 会把它和顶层一起匹配、累加两次。
 PROFILE_RE = re.compile(r"\[profile\]\s+[A-Za-z0-9_]+\.prove\.total\s*=\s*([\d.]+)\s*ms")
 STARK_PROVE_RE = re.compile(r"Proof generated in\s+([\d.]+)\s*ms")
 
@@ -35,7 +35,6 @@ class TestCase:
         self.ts: dict[str, float] = {}
         self.prove_ms: float | None = None
         self.unit_ms: float | None = None
-        self.cpu_ms: float | None = None
         self.wall_ms: float | None = None
         self.util_avg_90: float | None = None
         self.util_totals: dict[int, tuple[float, int]] = {}
@@ -76,9 +75,6 @@ class TestCase:
                     self.ts["prove_start"] = t0
                     self.wall_ms = (self.wall_ms or 0.0) + self.times[stage]
                     prove_times.append(self._prove_ms(text, self.times[stage]))
-                elif stage == "prove_cpu":
-                    self.ts.setdefault("prove_start", t0)
-                    self.cpu_ms = (self.cpu_ms or 0.0) + self._prove_ms(text, self.times[stage])
                 if r.returncode != 0:
                     print(f"[run] {self}  命令失败, 退出码 {r.returncode}\n", flush=True)
                     return self.result()
@@ -107,9 +103,7 @@ class TestCase:
             print(f"[run] {self}  {cluster_ms:.1f} ms  "
                   f"{'通过' if self.ok else '失败'}", flush=True)
         elif self.scale is not None:
-            cpu = f"{self.cpu_ms:.1f}" if self.cpu_ms is not None else "-"
-            print(f"[run] {self}  cpu {cpu} ms  "
-                  f"{self.backend} {(self.prove_ms or 0):.1f} ms  "
+            print(f"[run] {self}  {self.backend} {(self.prove_ms or 0):.1f} ms  "
                   f"{'通过' if self.ok else '失败'}", flush=True)
         else:
             print(f"[run] {self}  prove {(self.prove_ms or 0):.1f} ms  "
@@ -142,7 +136,6 @@ class TestCase:
             "ok": self.ok,
             "prove_ms": self.prove_ms,
             "unit_ms": self.unit_ms,
-            "cpu_ms": self.cpu_ms,
             "wall_ms": self.wall_ms,
             "util_avg_90": self.util_avg_90,
             "cards": self.cards,
