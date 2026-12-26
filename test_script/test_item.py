@@ -14,7 +14,7 @@ CIRCUITS = {
     "poseidon": ("poseidon 2048", "poseidon_2048", "poseidon -n 1024"),
     "sql": ("sql-aggregate 1024", "sql_aggregate_1024", "sql -n 1024"),
 }
-STARK_THREADS = {"cuda": 4, "hip": 3}
+STARK_THREADS = {"cpu": 1, "cuda": 4, "hip": 3}
 # 暂时只保留加速器测试：GPU 主机跑 CUDA，DCU 主机跑 HIP。
 PLATFORMS = {"gpu": "cuda", "dcu": "hip"}
 CHECKS = {
@@ -85,6 +85,10 @@ G16 = BINS["groth16"]
 DATA = "build/groth16/data"
 SCALES = [20, 21, 22, 23, 24, 25, 26]
 DENSITIES = ["full", "hybrid", "sparse"]
+# CPU 基线按 2^24 实测、更高规模由报告线性外推；GPU/DCU 侧按 2^24 封顶，
+# 更大规模用重复执行 2^24 任务来构造。
+CPU_BASELINE_MAX_SCALE = 24
+CPU_BASELINE_SCALES = [scale for scale in SCALES if scale <= CPU_BASELINE_MAX_SCALE]
 
 # key: (gen case 名, 产物 stem 前缀)
 CIRCUIT_SPECS = {
@@ -131,6 +135,22 @@ def case_cmds_2_2(circuit: str, scale: int, density: str, accel: str, cards: int
          f"{DATA}/{s}.vk.bin {DATA}/{s}.proof.bin", "cleanup"),
     ]
     return cmds
+
+
+def cpu_case_cmds_2_2(circuit: str, scale: int, density: str,
+                      accel: str) -> list[tuple[str, str]]:
+    """仅运行 CPU 证明的 2.2/2.3 基线用例。"""
+    case, _ = CIRCUIT_SPECS[circuit]
+    param = SCALE_PARAMS[circuit][scale]
+    flag = "" if density == "full" else f"--density {density} "
+    s = stem(circuit, scale, density)
+    return [
+        (f"{G16}/groth16-gen {flag}{case} {param}", "gen"),
+        (f"{G16}/groth16-setup --profile --backend {accel} {s}.bin", "setup"),
+        (f"{G16}/groth16-prove --profile --backend cpu {s}.bin", "prove"),
+        (f"rm -f {DATA}/{s}.bin {DATA}/{s}.witness.bin {DATA}/{s}.pk.bin "
+         f"{DATA}/{s}.vk.bin {DATA}/{s}.proof.bin", "cleanup"),
+    ]
 
 
 def build_item_2_2(host: str) -> TestItem:
@@ -202,3 +222,31 @@ def build_item_3(host: str) -> TestItem:
     ]
     return TestItem("3", "多节点集群分布式加速计算",
                     "Groth16 Blockchain/vDatabase 大规模应用（2^30）", None, cases)
+
+
+def build_item_0(host: str) -> TestItem:
+    """所有 CPU 基准测试项：2.1 协议基线与 2.2/2.3 共用规模基线。
+
+    2.3 直接复用 2.2 的 CPU 基线，指标 3 复用 2.2 的 2^24 CPU 基线，
+    因此 CPU 基线只需要在这里执行一次。
+    """
+    accel = PLATFORMS[host]
+    cases = [
+        TestCase(protocol, circuit, "cpu",
+                 case_cmds(protocol, circuit, "cpu"),
+                 CHECKS[protocol])
+        for protocol in ("groth16", "plonk", "stark")
+        for circuit in CIRCUITS
+    ]
+    cases += [
+        TestCase("groth16", circuit, "cpu",
+                 cpu_case_cmds_2_2(circuit, scale, density, accel),
+                 [],
+                 density=density, scale=scale)
+        for circuit in CIRCUIT_SPECS
+        for scale in CPU_BASELINE_SCALES
+        for density in (["full"] if circuit == "fibonacci" else DENSITIES)
+    ]
+    return TestItem("0", "CPU 基准测试",
+                    "2.1 与 2.2/2.3 的 CPU 基线；2.3 与指标 3 复用 2.2 基线",
+                    gen_cmds() + setup_cmds(accel), cases)
