@@ -88,7 +88,7 @@ class Report:
             cpu_ms = cpu["prove_ms"] if cpu else None
             acc_ms = r["prove_ms"]
             speedup = cpu_ms / acc_ms if cpu_ms and acc_ms else None
-            ok = bool(cpu and cpu["ok"]) and r["ok"]
+            ok = r["ok"] and (cpu is None or cpu["ok"])
             lines.append(
                 f"| {PROTOCOLS.get(r['protocol'], r['protocol'])} | "
                 f"{CIRCUIT_LABELS.get(r['circuit'], r['circuit'])} | "

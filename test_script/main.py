@@ -32,8 +32,9 @@ def run_item(item, host: str, write_md) -> None:
     if item.idx != "0":
         cpu_baselines = load_cpu_baselines(host)
         if cpu_baselines is None:
-            raise SystemExit(
-                f"未找到 CPU 基线 results/0/{host}.json；请先运行 0 项")
+            # 85 系列 CPU 的基准可能还没跑；这时先正常执行，CPU 列显示 "-"。
+            print(f"[warn] 未找到 CPU 基线 results/0/{host}.json；CPU 列将显示 '-'",
+                  flush=True)
 
     for cmd in item.prepare:
         # 与用例命令同样的回显格式，输出直接继承到日志。

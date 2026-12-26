@@ -178,7 +178,7 @@ __global__ void add_top_window(ProjT *windows_sum, const ProjT *top_windows_sum,
         windows_sum[group].add(top_windows_sum[0]);
 }
 
-__global__ void build_top_sub_buckets(
+static __global__ void build_top_sub_buckets(
     uint32_t *orig_off, uint32_t *virt_off, uint32_t logical_buckets, uint32_t r
 ) {
     uint32_t total = logical_buckets * r;
