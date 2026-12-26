@@ -9,10 +9,11 @@
 #define WRONG_FOR_SPEED 1
 #define GA_BLK_SIZ 256
 #define IBA_BLK_PER_SM 3
+#define TOP_COLLAPSE_BLK 128
 template<typename AffT, typename XYZZT>
 __global__ __launch_bounds__(GA_BLK_SIZ, IBA_BLK_PER_SM) void intra_bucket_accumulation(
     uint32_t *bucket_off, uint32_t *indices, AffT *points, XYZZT *bucket_sum_WWR,
-    uint32_t buckets_count, uint32_t windows_count, uint32_t scale, uint32_t last_window_buckets_count,
+    uint32_t buckets_count, uint32_t windows_count, uint32_t scale,
     uint32_t lo_windows_count,
     uint32_t *g_task_id
 ) {
@@ -38,8 +39,7 @@ __global__ __launch_bounds__(GA_BLK_SIZ, IBA_BLK_PER_SM) void intra_bucket_accum
         XYZZT acc; acc.inf();
         AffT *ptr = points;
 
-        uint32_t cur_windows_count = windows_count - (bucket_id >= last_window_buckets_count - 1);
-        for (uint32_t window_id = lo_window_id; window_id < cur_windows_count; window_id += lo_windows_count, ptr += scale) {
+        for (uint32_t window_id = lo_window_id; window_id < windows_count; window_id += lo_windows_count, ptr += scale) {
             uint32_t start = bucket_off[window_id * buckets_count + bucket_id];
             uint32_t end = bucket_off[window_id * buckets_count + bucket_id + 1];
             
@@ -169,6 +169,52 @@ __global__ __launch_bounds__(BLK_SIZ) void bucket_reduce(
         for (int i = 1; i < buckets_per_thread; i <<= 1) res.dbl();
         windows_sum[window_id].add(res);
     }
+}
+
+template<typename ProjT>
+__global__ void add_top_window(ProjT *windows_sum, const ProjT *top_windows_sum, uint32_t group)
+{
+    if (blockIdx.x == 0 && threadIdx.x == 0)
+        windows_sum[group].add(top_windows_sum[0]);
+}
+
+__global__ void build_top_sub_buckets(
+    uint32_t *orig_off, uint32_t *virt_off, uint32_t logical_buckets, uint32_t r
+) {
+    uint32_t total = logical_buckets * r;
+    uint32_t v = blockIdx.x * blockDim.x + threadIdx.x;
+    if (v < total) {
+        uint32_t j = v / r;
+        uint32_t k = v - j * r;
+        uint32_t start = orig_off[j];
+        uint32_t len = orig_off[j + 1] - start;
+        virt_off[v] = start + uint32_t((uint64_t(k) * len) / r);
+    } else if (v == total) {
+        virt_off[total] = orig_off[logical_buckets];
+    }
+}
+
+template<typename XYZZT, size_t BLK_SIZ>
+__global__ __launch_bounds__(BLK_SIZ) void collapse_top_buckets(
+    const XYZZT *sub_buckets, XYZZT *collapsed, uint32_t logical_buckets, uint32_t r
+) {
+    uint32_t j = blockIdx.x;
+    if (j >= logical_buckets) return;
+
+    XYZZT acc; acc.inf();
+    for (uint32_t k = threadIdx.x; k < r; k += BLK_SIZ)
+        acc.add(sub_buckets[j * r + k]);
+
+    __shared__ XYZZT shmem[BLK_SIZ];
+    shmem[threadIdx.x] = acc;
+    __syncthreads();
+    for (uint32_t stride = BLK_SIZ / 2; stride > 0; stride >>= 1) {
+        if (threadIdx.x < stride)
+            shmem[threadIdx.x].add(shmem[threadIdx.x + stride]);
+        __syncthreads();
+    }
+    if (threadIdx.x == 0)
+        collapsed[j] = shmem[0];
 }
 
 enum class IBAWriteMode { OVERWRITE, ACCUMULATE };

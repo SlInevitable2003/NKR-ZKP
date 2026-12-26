@@ -4,6 +4,7 @@
 
 #define DCU_MSM_BLOCK_SIZE 256
 #define DCU_MSM_BLOCKS_PER_CU 3
+#define TOP_COLLAPSE_BLK 128
 
 // Buckets are claimed dynamically, one atomic per warp. The claimed bucket
 // ids are published through shared memory and read back after a block barrier,
@@ -14,7 +15,7 @@ void dcu_intra_bucket_accumulation(
     const uint32_t *bucket_offsets, const uint32_t *indices,
     const AffT *points, XYZZT *bucket_sums_per_lane,
     uint32_t buckets_count, uint32_t windows_count, uint32_t scale,
-    uint32_t last_window_buckets_count, uint32_t low_windows_count,
+    uint32_t low_windows_count,
     uint32_t *g_task_id)
 {
     const uint32_t low_window = blockIdx.y;
@@ -36,9 +37,7 @@ void dcu_intra_bucket_accumulation(
             XYZZT sum;
             sum.inf();
             const AffT *window_points = points;
-            const uint32_t current_windows_count =
-                windows_count - (bucket >= last_window_buckets_count - 1);
-            for (uint32_t window = low_window; window < current_windows_count;
+            for (uint32_t window = low_window; window < windows_count;
                  window += low_windows_count, window_points += scale) {
                 const uint32_t start =
                     bucket_offsets[window * buckets_count + bucket];
@@ -162,6 +161,52 @@ __global__ __launch_bounds__(BlockSize) void dcu_msm_bucket_reduce(
             correction.dbl();
         window_sums[window].add(correction);
     }
+}
+
+template<typename ProjT>
+__global__ void add_top_window(ProjT *windows_sum, const ProjT *top_windows_sum, uint32_t group)
+{
+    if (blockIdx.x == 0 && threadIdx.x == 0)
+        windows_sum[group].add(top_windows_sum[0]);
+}
+
+__global__ void build_top_sub_buckets(
+    uint32_t *orig_off, uint32_t *virt_off, uint32_t logical_buckets, uint32_t r
+) {
+    uint32_t total = logical_buckets * r;
+    uint32_t v = blockIdx.x * blockDim.x + threadIdx.x;
+    if (v < total) {
+        uint32_t j = v / r;
+        uint32_t k = v - j * r;
+        uint32_t start = orig_off[j];
+        uint32_t len = orig_off[j + 1] - start;
+        virt_off[v] = start + uint32_t((uint64_t(k) * len) / r);
+    } else if (v == total) {
+        virt_off[total] = orig_off[logical_buckets];
+    }
+}
+
+template<typename XYZZT, size_t BLK_SIZ>
+__global__ __launch_bounds__(BLK_SIZ) void collapse_top_buckets(
+    const XYZZT *sub_buckets, XYZZT *collapsed, uint32_t logical_buckets, uint32_t r
+) {
+    uint32_t j = blockIdx.x;
+    if (j >= logical_buckets) return;
+
+    XYZZT acc; acc.inf();
+    for (uint32_t k = threadIdx.x; k < r; k += BLK_SIZ)
+        acc.add(sub_buckets[j * r + k]);
+
+    __shared__ XYZZT shmem[BLK_SIZ];
+    shmem[threadIdx.x] = acc;
+    __syncthreads();
+    for (uint32_t stride = BLK_SIZ / 2; stride > 0; stride >>= 1) {
+        if (threadIdx.x < stride)
+            shmem[threadIdx.x].add(shmem[threadIdx.x + stride]);
+        __syncthreads();
+    }
+    if (threadIdx.x == 0)
+        collapsed[j] = shmem[0];
 }
 
 template <typename FieldT, typename AffT, typename ProjT>
