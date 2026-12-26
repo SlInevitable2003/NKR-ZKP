@@ -4,7 +4,6 @@
 
 #define DCU_MSM_BLOCK_SIZE 256
 #define DCU_MSM_BLOCKS_PER_CU 3
-#define TOP_COLLAPSE_BLK 128
 
 // Buckets are claimed dynamically, one atomic per warp. The claimed bucket
 // ids are published through shared memory and read back after a block barrier,
@@ -91,11 +90,13 @@ __global__ void dcu_msm_lane_reduce(
 
 template <typename ProjT, typename XYZZT, size_t BlockSize>
 __global__ __launch_bounds__(BlockSize) void dcu_msm_bucket_reduce(
-    XYZZT *bucket_sums, ProjT *window_sums, uint32_t buckets_count)
+    XYZZT *bucket_sums, ProjT *window_sums, uint32_t buckets_count,
+    uint32_t input_window_stride, uint32_t sub_buckets, bool accumulate)
 {
     const uint32_t valid_buckets_count = buckets_count - 1;
     const uint32_t window = blockIdx.x;
     const uint32_t lane = threadIdx.x;
+    const uint32_t window_base = window * input_window_stride;
     uint32_t buckets_per_thread = buckets_count / BlockSize;
     buckets_per_thread += buckets_per_thread == 0;
 
@@ -107,13 +108,29 @@ __global__ __launch_bounds__(BlockSize) void dcu_msm_bucket_reduce(
     XYZZT scan;
     sum.inf();
     scan.inf();
-    for (int bucket = static_cast<int>(end) - 1;
-         bucket >= static_cast<int>(start); --bucket) {
-        sum.add(bucket_sums[window * buckets_count + bucket]);
-        scan.add(sum);
+    __shared__ XYZZT shared[BlockSize];
+
+    if (valid_buckets_count == 1) {
+        // All sub-buckets have weight one. Keep the whole block active for to_jacobian().
+        for (uint32_t i = lane; i < sub_buckets; i += BlockSize)
+            scan.add(bucket_sums[window_base + i]);
+    } else {
+        for (int bucket = static_cast<int>(end) - 1;
+             bucket >= static_cast<int>(start); --bucket) {
+            if (sub_buckets == 1) {
+                sum.add(bucket_sums[window_base + bucket]);
+            } else {
+                XYZZT bucket_sum;
+                bucket_sum.inf();
+                const uint32_t base = window_base + bucket * sub_buckets;
+                for (uint32_t k = 0; k < sub_buckets; k++)
+                    bucket_sum.add(bucket_sums[base + k]);
+                sum.add(bucket_sum);
+            }
+            scan.add(sum);
+        }
     }
 
-    __shared__ XYZZT shared[BlockSize];
     shared[lane] = scan;
     __syncthreads();
 
@@ -127,8 +144,12 @@ __global__ __launch_bounds__(BlockSize) void dcu_msm_bucket_reduce(
     scan = shared[lane];
     scan.to_jacobian();
     __syncthreads();
-    if (lane == 0)
-        window_sums[window] = *reinterpret_cast<ProjT *>(&scan);
+    if (lane == 0) {
+        ProjT value = *reinterpret_cast<ProjT *>(&scan);
+        if (accumulate) window_sums[window].add(value);
+        else window_sums[window] = value;
+    }
+    if (valid_buckets_count == 1) return;
     __syncthreads();
 
     shared[BlockSize - 1 - lane] = sum;
@@ -163,50 +184,56 @@ __global__ __launch_bounds__(BlockSize) void dcu_msm_bucket_reduce(
     }
 }
 
-template<typename ProjT>
-__global__ void add_top_window(ProjT *windows_sum, const ProjT *top_windows_sum, uint32_t group)
+template <typename AffT, typename XYZZT>
+__global__ __launch_bounds__(DCU_MSM_BLOCK_SIZE, DCU_MSM_BLOCKS_PER_CU)
+void dcu_top_intra_bucket_accumulation(
+    const uint32_t *bucket_offsets, const uint32_t *indices,
+    const AffT *points, XYZZT *bucket_sums_per_lane,
+    uint32_t virtual_buckets, uint32_t sub_buckets,
+    uint32_t *g_task_id)
 {
-    if (blockIdx.x == 0 && threadIdx.x == 0)
-        windows_sum[group].add(top_windows_sum[0]);
-}
+    constexpr uint32_t warp_size = 32;
+    constexpr uint32_t warps_per_block = DCU_MSM_BLOCK_SIZE / warp_size;
+    const uint32_t lane = threadIdx.x % warp_size;
+    const uint32_t warp_in_block = threadIdx.x / warp_size;
+    __shared__ uint32_t bucket_claim[warps_per_block];
 
-static __global__ void build_top_sub_buckets(
-    uint32_t *orig_off, uint32_t *virt_off, uint32_t logical_buckets, uint32_t r
-) {
-    uint32_t total = logical_buckets * r;
-    uint32_t v = blockIdx.x * blockDim.x + threadIdx.x;
-    if (v < total) {
-        uint32_t j = v / r;
-        uint32_t k = v - j * r;
-        uint32_t start = orig_off[j];
-        uint32_t len = orig_off[j + 1] - start;
-        virt_off[v] = start + uint32_t((uint64_t(k) * len) / r);
-    } else if (v == total) {
-        virt_off[total] = orig_off[logical_buckets];
-    }
-}
-
-template<typename XYZZT, size_t BLK_SIZ>
-__global__ __launch_bounds__(BLK_SIZ) void collapse_top_buckets(
-    const XYZZT *sub_buckets, XYZZT *collapsed, uint32_t logical_buckets, uint32_t r
-) {
-    uint32_t j = blockIdx.x;
-    if (j >= logical_buckets) return;
-
-    XYZZT acc; acc.inf();
-    for (uint32_t k = threadIdx.x; k < r; k += BLK_SIZ)
-        acc.add(sub_buckets[j * r + k]);
-
-    __shared__ XYZZT shmem[BLK_SIZ];
-    shmem[threadIdx.x] = acc;
-    __syncthreads();
-    for (uint32_t stride = BLK_SIZ / 2; stride > 0; stride >>= 1) {
-        if (threadIdx.x < stride)
-            shmem[threadIdx.x].add(shmem[threadIdx.x + stride]);
+    for (;;) {
+        if (lane == 0)
+            bucket_claim[warp_in_block] = atomicAdd(g_task_id, 1u);
         __syncthreads();
+
+        const uint32_t bucket = bucket_claim[warp_in_block];
+        if (bucket < virtual_buckets) {
+            const uint32_t logical = bucket / sub_buckets;
+            const uint32_t part = bucket - logical * sub_buckets;
+            const uint32_t logical_start = bucket_offsets[logical];
+            const uint32_t len = bucket_offsets[logical + 1] - logical_start;
+            const uint32_t start =
+                logical_start + uint32_t((uint64_t(part) * len) / sub_buckets);
+            const uint32_t end =
+                logical_start + uint32_t((uint64_t(part + 1) * len) / sub_buckets);
+            XYZZT sum;
+            sum.inf();
+            for (uint32_t position = start + lane; position < end;
+                 position += warp_size) {
+                uint32_t index = indices[position];
+                const bool negative = (index & 0x80000000u) != 0;
+                index &= 0x7fffffffu;
+                AffT point = points[index];
+                point.cneg(negative);
+                sum.pacc(point);
+            }
+            bucket_sums_per_lane[bucket * warp_size + lane] = sum;
+        }
+
+        bool any_valid = false;
+        #pragma unroll
+        for (uint32_t w = 0; w < warps_per_block; ++w)
+            any_valid |= (bucket_claim[w] < virtual_buckets);
+        __syncthreads();
+        if (!any_valid) break;
     }
-    if (threadIdx.x == 0)
-        collapsed[j] = shmem[0];
 }
 
 template <typename FieldT, typename AffT, typename ProjT>

@@ -22,9 +22,6 @@ class MSMContext {
     uint32_t *g_task_id = nullptr;
     XYZZT *top_bucket_sum_WWR = nullptr;
     XYZZT *top_buckets_sum = nullptr;
-    XYZZT *top_collapsed_buckets = nullptr;
-    uint32_t *top_bucket_off = nullptr;
-    ProjT *top_windows_sum = nullptr;
     uint32_t *top_g_task_id = nullptr;
     TypedGpuArena arena;
     int compute_units = 1;
@@ -64,11 +61,8 @@ public:
                              lo_windows_count * buckets_count);
         arena.register_alloc(window_sums, lo_windows_count);
         arena.register_alloc(g_task_id, lo_windows_count);
-        arena.register_alloc(top_bucket_off, top_virtual_buckets + 1);
         arena.register_alloc(top_bucket_sum_WWR, (top_virtual_buckets + 1) * 32);
         arena.register_alloc(top_buckets_sum, top_virtual_buckets + 1);
-        arena.register_alloc(top_collapsed_buckets, last_window_buckets_count);
-        arena.register_alloc(top_windows_sum, 1);
         arena.register_alloc(top_g_task_id, 1);
         arena.commit("DCU MSMContext");
 
@@ -143,34 +137,23 @@ public:
         dcu_msm_bucket_reduce<ProjT, XYZZT, reduction_block>
             <<<lo_windows_count, reduction_block, 0, stream>>>(
                 bucket_sums, window_sums,
-                static_cast<uint32_t>(buckets_count));
+                static_cast<uint32_t>(buckets_count),
+                static_cast<uint32_t>(buckets_count), 1, false);
 
         size_t top_window = windows_count - 1;
         size_t top_group = top_window % lo_windows_count;
         size_t top_copy = top_window / lo_windows_count;
-        size_t top_buckets = last_window_buckets_count - 1;
-
-        if (top_sub_buckets > 1) {
-            build_top_sub_buckets<<<ceil_div(top_virtual_buckets + 1,
-                                               size_t{256}), 256, 0, stream>>>(
-                bkt_ctx.buckets_off + top_window * buckets_count,
-                top_bucket_off, static_cast<uint32_t>(top_buckets),
-                static_cast<uint32_t>(top_sub_buckets));
-        }
-        uint32_t *top_off = (top_sub_buckets > 1)
-                          ? top_bucket_off
-                          : bkt_ctx.buckets_off + top_window * buckets_count;
 
         HIP_CHECK(hipMemsetAsync(top_g_task_id, 0, sizeof(uint32_t), stream));
         dim3 top_grid(accumulation_blocks, 1);
-        dcu_intra_bucket_accumulation<AffT, XYZZT>
+        dcu_top_intra_bucket_accumulation<AffT, XYZZT>
             <<<top_grid, DCU_MSM_BLOCK_SIZE, 0, stream>>>(
-                top_off,
+                bkt_ctx.buckets_off + top_window * buckets_count,
                 bkt_ctx.indices_as_vals + top_window * scale,
                 bases + top_copy * scale,
                 top_bucket_sum_WWR,
-                static_cast<uint32_t>(top_virtual_buckets + 1),
-                1, static_cast<uint32_t>(scale), 1,
+                static_cast<uint32_t>(top_virtual_buckets),
+                static_cast<uint32_t>(top_sub_buckets),
                 top_g_task_id);
         HIP_CHECK(hipGetLastError());
 
@@ -180,25 +163,13 @@ public:
             static_cast<uint32_t>(top_virtual_buckets + 1), 1);
         HIP_CHECK(hipGetLastError());
 
-        if (top_sub_buckets > 1) {
-            collapse_top_buckets<XYZZT, TOP_COLLAPSE_BLK>
-                <<<top_buckets, TOP_COLLAPSE_BLK, 0, stream>>>(
-                    top_buckets_sum, top_collapsed_buckets,
-                    static_cast<uint32_t>(top_buckets),
-                    static_cast<uint32_t>(top_sub_buckets));
-            HIP_CHECK(hipGetLastError());
-            dcu_msm_bucket_reduce<ProjT, XYZZT, reduction_block>
-                <<<1, reduction_block, 0, stream>>>(
-                    top_collapsed_buckets, top_windows_sum,
-                    static_cast<uint32_t>(last_window_buckets_count));
-        } else {
-            dcu_msm_bucket_reduce<ProjT, XYZZT, reduction_block>
-                <<<1, reduction_block, 0, stream>>>(
-                    top_buckets_sum, top_windows_sum,
-                    static_cast<uint32_t>(last_window_buckets_count));
-        }
-        add_top_window<ProjT><<<1, 1, 0, stream>>>(
-            window_sums, top_windows_sum, static_cast<uint32_t>(top_group));
+        dcu_msm_bucket_reduce<ProjT, XYZZT, reduction_block>
+            <<<1, reduction_block, 0, stream>>>(
+                top_buckets_sum, window_sums + top_group,
+                static_cast<uint32_t>(last_window_buckets_count),
+                static_cast<uint32_t>(top_virtual_buckets + 1),
+                static_cast<uint32_t>(top_sub_buckets), true);
+        HIP_CHECK(hipGetLastError());
 
         HIP_CHECK(hipStreamSynchronize(stream));
         HIP_CHECK(hipGetLastError());

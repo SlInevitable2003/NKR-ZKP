@@ -23,9 +23,6 @@ class MSMContext {
     uint32_t *g_task_id;
     XYZZT *top_bucket_sum_WWR;
     XYZZT *top_buckets_sum;
-    XYZZT *top_collapsed_buckets;
-    uint32_t *top_bucket_off;
-    ProjT *top_windows_sum;
     uint32_t *top_g_task_id;
 
     TypedGpuArena arena;
@@ -62,11 +59,8 @@ public:
         arena.register_alloc(buckets_sum, lo_windows_count * buckets_count);
         arena.register_alloc(windows_sum, lo_windows_count);
         arena.register_alloc(g_task_id, lo_windows_count); // 可以共用1个g_task_id，但就这么写吧
-        arena.register_alloc(top_bucket_off, top_virtual_buckets + 1);
         arena.register_alloc(top_bucket_sum_WWR, (top_virtual_buckets + 1) * 32);
         arena.register_alloc(top_buckets_sum, top_virtual_buckets + 1);
-        arena.register_alloc(top_collapsed_buckets, last_window_buckets_count);
-        arena.register_alloc(top_windows_sum, 1);
         arena.register_alloc(top_g_task_id, 1);
         arena.commit("MSMContext");
 
@@ -91,11 +85,15 @@ public:
                 namespace cg = cooperative_groups;
                 cg::grid_group g = cg::this_grid();
                 int idx = g.thread_rank();
-                if (idx >= scale) return;
+                // Affine conversion uses a warp shuffle, including in the tail warp.
+                AffT base;
+                if (idx < scale) base = points[idx];
+                else base.inf();
 
-                ProjT p = points[idx];
+                ProjT p = base;
                 for (int i = 0; i < dbl_off; i++) p.dbl();
-                points[idx] = p;
+                base = p;
+                if (idx < scale) points[idx] = base;
             }, bases + i * scale);
 
             cudaDeviceSynchronize();
@@ -122,56 +120,31 @@ public:
         );
 
         warp_reduce<<<ceil_div(lo_windows_count * valid_buckets_count, GA_BLK_SIZ), GA_BLK_SIZ, 0, stream>>>
-            (buckets_sum_WWR, buckets_sum, buckets_count, windows_count - 1,
-             lo_windows_count, last_window_buckets_count);
+            (buckets_sum_WWR, buckets_sum, buckets_count, lo_windows_count);
 
         const size_t blk_siz = GA_BLK_SIZ / XYZZT::degree;
         (bucket_reduce<ProjT, XYZZT, blk_siz>)<<<lo_windows_count, blk_siz, 0, stream>>>
-            (buckets_sum, windows_sum, buckets_count, last_window_buckets_count);
+            (buckets_sum, windows_sum, buckets_count, buckets_count, 1, false);
 
         size_t top_window = windows_count - 1;
         size_t top_group = top_window % lo_windows_count;
         size_t top_copy = top_window / lo_windows_count;
-        size_t top_buckets = last_window_buckets_count - 1;
-
-        if (top_sub_buckets > 1) {
-            build_top_sub_buckets<<<ceil_div(top_virtual_buckets + 1, GA_BLK_SIZ), GA_BLK_SIZ, 0, stream>>>(
-                bkt_ctx.buckets_off + top_window * buckets_count,
-                top_bucket_off, uint32_t(top_buckets), uint32_t(top_sub_buckets)
-            );
-        }
-        uint32_t *top_off = (top_sub_buckets > 1)
-                          ? top_bucket_off
-                          : bkt_ctx.buckets_off + top_window * buckets_count;
-
         cudaMemsetAsync(top_g_task_id, 0, sizeof(uint32_t), stream);
         dim3 top_grid(gpu.sm_count * IBA_BLK_PER_SM, 1);
-        (intra_bucket_accumulation<AffT, XYZZT>)<<<top_grid, GA_BLK_SIZ, 0, stream>>>(
-            top_off,
+        (top_intra_bucket_accumulation<AffT, XYZZT>)<<<top_grid, GA_BLK_SIZ, 0, stream>>>(
+            bkt_ctx.buckets_off + top_window * buckets_count,
             bkt_ctx.indices_as_vals + top_window * scale,
             bases + top_copy * scale,
             top_bucket_sum_WWR,
-            uint32_t(top_virtual_buckets + 1),
-            1, scale, 1,
+            uint32_t(top_virtual_buckets),
+            uint32_t(top_sub_buckets),
             top_g_task_id
         );
         warp_reduce<<<ceil_div(top_virtual_buckets, GA_BLK_SIZ), GA_BLK_SIZ, 0, stream>>>(
-            top_bucket_sum_WWR, top_buckets_sum, uint32_t(top_virtual_buckets + 1),
-            1, 1, 1);
-
-        if (top_sub_buckets > 1) {
-            collapse_top_buckets<XYZZT, TOP_COLLAPSE_BLK><<<top_buckets, TOP_COLLAPSE_BLK, 0, stream>>>(
-                top_buckets_sum, top_collapsed_buckets, uint32_t(top_buckets), uint32_t(top_sub_buckets)
-            );
-            (bucket_reduce<ProjT, XYZZT, blk_siz>)<<<1, blk_siz, 0, stream>>>(
-                top_collapsed_buckets, top_windows_sum, last_window_buckets_count,
-                last_window_buckets_count);
-        } else {
-            (bucket_reduce<ProjT, XYZZT, blk_siz>)<<<1, blk_siz, 0, stream>>>(
-                top_buckets_sum, top_windows_sum, last_window_buckets_count,
-                last_window_buckets_count);
-        }
-        add_top_window<ProjT><<<1, 1, 0, stream>>>(windows_sum, top_windows_sum, top_group);
+            top_bucket_sum_WWR, top_buckets_sum, uint32_t(top_virtual_buckets + 1), 1);
+        (bucket_reduce<ProjT, XYZZT, blk_siz>)<<<1, blk_siz, 0, stream>>>(
+            top_buckets_sum, windows_sum + top_group, last_window_buckets_count,
+            uint32_t(top_virtual_buckets + 1), uint32_t(top_sub_buckets), true);
 
         cudaStreamSynchronize(stream);
         CUDA_CHECK(cudaGetLastError());

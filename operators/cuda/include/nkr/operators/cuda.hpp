@@ -4,7 +4,6 @@
 #include "curves/jacobian_t.cuh"
 #include "curves/xyzz_t.cuh"
 #include "msm/fixmsm_kernel.cuh"
-#include "msm/large_msm.cuh"
 #include "msm/msm.cuh"
 #include "ntt/ntt.cuh"
 #include "polynomial/polynomial.cuh"
