@@ -1,135 +1,96 @@
-#include "ntt_common.cuh"
-
-#include <cooperative_groups.h>
-
-#define NTT_BLK_SIZ 1024
+#include <cstddef>
+#include <cstdint>
+#include <cuda_runtime.h>
 
 template <typename FieldT>
-__global__ void bit_reverse_copy(const FieldT *in, FieldT *out, uint32_t round, size_t scale)
+__global__ void stockham_round(const FieldT *src, FieldT *dst, const FieldT *omegas,
+                               size_t scale, size_t L)
 {
-    const size_t i = threadIdx.x + blockIdx.x * blockDim.x;
-    if (i < scale) out[bit_rev(i, round)] = in[i];
+    const size_t b = threadIdx.x + blockIdx.x * blockDim.x;
+    if (b >= scale / 2) return;
+    const size_t p = b / L;
+    const size_t q = b % L;
+    const FieldT u = src[b];
+    const FieldT v = src[b + scale / 2] * omegas[q * (scale / (2 * L))];
+    dst[p * 2 * L + q] = u + v;
+    dst[p * 2 * L + q + L] = u - v;
 }
 
-template <typename FieldT>
-__global__ void radix2_ntt_stage(const FieldT *in, FieldT *out, const FieldT *omegas,
-                                 size_t scale, size_t span)
+template <unsigned Rounds, typename FieldT>
+__global__ __launch_bounds__(128)
+void stockham_stage(const FieldT *src, FieldT *dst, const FieldT *roots,
+                    unsigned log_size, unsigned batch_bits, const FieldT *factors,
+                    const FieldT *normalizer, bool apply_before, bool apply_after)
 {
-    const size_t i = threadIdx.x + blockIdx.x * blockDim.x;
-    if (i >= scale / 2) return;
-    const size_t half = span / 2;
-    const size_t group = i / half;
-    const size_t offset = i % half;
-    const size_t left = group * span + offset;
-    const FieldT u = in[left];
-    const FieldT v = in[left + half] * omegas[offset * (scale / span)];
-    out[left] = u + v;
-    out[left + half] = u - v;
-}
+    constexpr unsigned field_words = sizeof(FieldT) / sizeof(uint32_t);
+    constexpr unsigned radix = 1u << Rounds;
+    __shared__ uint32_t exchange_buffer[field_words][128];
 
-template <typename FieldT>
-__global__ void onchip_butterfly_transformation_1(FieldT *in, FieldT *out, FieldT *omegas, size_t scale)
-{
-    uint32_t round = 0;
+    const unsigned b = (blockIdx.x * (128 / radix) + threadIdx.x / radix) * 2
+                     + threadIdx.x % 2;
+    const unsigned shuffle_idx = (threadIdx.x % radix) / 2;
+    const unsigned stride = 1u << (log_size - Rounds);
+    const unsigned batch_idx = b & ((1u << batch_bits) - 1);
+    const unsigned inner_idx = b >> batch_bits;
+    const unsigned rev_shuffle_idx = __brev(shuffle_idx << 1) >> (32 - Rounds);
+    const unsigned i0 = ((inner_idx * radix + rev_shuffle_idx) << batch_bits) | batch_idx;
+    const unsigned i1 = i0 + ((radix / 2) << batch_bits);
 
-    const size_t offset = threadIdx.x, batch_id = blockIdx.x;
-    size_t idx = offset * gridDim.x + batch_id;
-    
-    __shared__ FieldT shmem[NTT_BLK_SIZ];
-
-    FieldT coeff = in[idx], other;
-
-    for (uint32_t adj_bit = NTT_BLK_SIZ >> 1; adj_bit >= 32; adj_bit >>= 1, round++) {
-        shmem[offset] = coeff;
-        __syncthreads();    
-
-        idx = idx & ~(scale >>= 1);
-        other = shmem[offset ^ adj_bit];
-        coeff = ((offset & adj_bit) == 0) ? (coeff + other) : (other - coeff) * omegas[idx << round];
-        __syncthreads();
+    FieldT lower = src[i0];
+    FieldT upper = src[i1];
+    if (apply_before) {
+        lower *= factors[i0];
+        upper *= factors[i1];
     }
 
-    uint32_t *coeff_ptr = reinterpret_cast<uint32_t*>(&coeff);
-    uint32_t *other_ptr = reinterpret_cast<uint32_t*>(&other);
+    const unsigned first_exponent = inner_idx << batch_bits;
+    unsigned exponent = first_exponent << (Rounds - 1);
+    if (exponent != 0) upper *= roots[exponent];
+    FieldT a = lower;
+    lower = a + upper;
+    upper = a - upper;
 
-    for (uint32_t adj_bit = 16; adj_bit >= 1; adj_bit >>= 1, round++) {
-        idx = idx & ~(scale >>= 1);
-        for (int k = 0; k < sizeof(FieldT) / sizeof(uint32_t); k++) other_ptr[k] = __shfl_xor_sync(0xffffffff, coeff_ptr[k], adj_bit);
-        coeff = ((offset & adj_bit) == 0) ? (coeff + other) : (other - coeff) * omegas[idx << round];
+    #pragma unroll
+    for (unsigned round = 1; round < Rounds; ++round) {
+        const unsigned half = 1u << round;
+        const unsigned shuffle_bit = half >> 1;
+        const unsigned shuffle_mask = shuffle_bit * 2;
+        const bool shuffle_lower = (shuffle_idx & shuffle_bit) == 0;
+        FieldT neighbor = FieldT::csel(upper, lower, shuffle_lower);
+        if (shuffle_mask < warpSize) {
+            #pragma unroll
+            for (unsigned limb = 0; limb < field_words; ++limb)
+                neighbor[limb] = __shfl_xor_sync(0xffffffffu, neighbor[limb], shuffle_mask);
+        } else {
+            #pragma unroll
+            for (unsigned limb = 0; limb < field_words; ++limb)
+                exchange_buffer[limb][threadIdx.x] = neighbor[limb];
+            __syncthreads();
+            #pragma unroll
+            for (unsigned limb = 0; limb < field_words; ++limb)
+                neighbor[limb] = exchange_buffer[limb][threadIdx.x ^ shuffle_mask];
+        }
+        lower = FieldT::csel(lower, neighbor, shuffle_lower);
+        upper = FieldT::csel(neighbor, upper, shuffle_lower);
+
+        exponent = (first_exponent + (shuffle_idx & (half - 1)) * stride)
+                   << (Rounds - 1 - round);
+        if (exponent != 0) upper *= roots[exponent];
+        a = lower;
+        lower = a + upper;
+        upper = a - upper;
     }
 
-    out[batch_id * NTT_BLK_SIZ + offset] = coeff;
-}
-
-template <typename FieldT>
-__global__ void onchip_butterfly_transformation_2(FieldT *in, FieldT *out, FieldT *omegas, size_t scale)
-{
-    uint32_t round = 10;
-
-    const size_t offset = threadIdx.x, batch_id = blockIdx.x;
-    size_t idx = offset * gridDim.x + batch_id;
-    
-    scale >>= 10;
-
-    __shared__ FieldT shmem[NTT_BLK_SIZ];
-
-    FieldT coeff = in[idx], other; idx >>= 10;
-
-    for (uint32_t adj_bit = NTT_BLK_SIZ >> 1; adj_bit >= 32; adj_bit >>= 1, round++) {
-        shmem[offset] = coeff;
-        __syncthreads();    
-
-        idx = idx & ~(scale >>= 1);
-        other = shmem[offset ^ adj_bit];
-        coeff = ((offset & adj_bit) == 0) ? (coeff + other) : (other - coeff) * omegas[idx << round];
-        __syncthreads();
+    const unsigned o0 = b + shuffle_idx * stride;
+    const unsigned o1 = o0 + (radix / 2) * stride;
+    if (normalizer) {
+        lower *= normalizer[0];
+        upper *= normalizer[0];
     }
-
-    uint32_t *coeff_ptr = reinterpret_cast<uint32_t*>(&coeff);
-    uint32_t *other_ptr = reinterpret_cast<uint32_t*>(&other);
-
-    for (uint32_t adj_bit = 16; adj_bit >= 1; adj_bit >>= 1, round++) {
-        idx = idx & ~(scale >>= 1);
-        for (int k = 0; k < sizeof(FieldT) / sizeof(uint32_t); k++) other_ptr[k] = __shfl_xor_sync(0xffffffff, coeff_ptr[k], adj_bit);
-        coeff = ((offset & adj_bit) == 0) ? (coeff + other) : (other - coeff) * omegas[idx << round];
+    if (apply_after) {
+        lower *= factors[o0];
+        upper *= factors[o1];
     }
-
-    out[batch_id * NTT_BLK_SIZ + offset] = coeff;
-}
-
-template <typename FieldT>
-__global__ void onchip_butterfly_transformation_3(FieldT *in, FieldT *out, FieldT *omegas, size_t scale, size_t batch_size)
-{
-    uint32_t round = 20;
-
-    const size_t thread_id = threadIdx.x + blockIdx.x * blockDim.x;
-    const size_t offset = thread_id % batch_size, batch_id = thread_id / batch_size;
-    size_t idx = offset * (scale / batch_size) + batch_id;
-
-    scale >>= 20;
-    
-    extern __shared__ FieldT shmem[];
-
-    FieldT coeff = in[idx], other; idx >>= 20;
-
-    for (uint32_t adj_bit = batch_size >> 1; adj_bit >= 32; adj_bit >>= 1, round++) {
-        shmem[threadIdx.x] = coeff;
-        __syncthreads();    
-
-        idx = idx & ~(scale >>= 1);
-        other = shmem[threadIdx.x ^ adj_bit];
-        coeff = ((offset & adj_bit) == 0) ? (coeff + other) : (other - coeff) * omegas[idx << round];
-        __syncthreads();
-    }
-
-    uint32_t *coeff_ptr = reinterpret_cast<uint32_t*>(&coeff);
-    uint32_t *other_ptr = reinterpret_cast<uint32_t*>(&other);
-
-    for (uint32_t adj_bit = ((batch_size < 32) ? (batch_size >> 1) : 16); adj_bit >= 1; adj_bit >>= 1, round++) {
-        idx = idx & ~(scale >>= 1);
-        for (int k = 0; k < sizeof(FieldT) / sizeof(uint32_t); k++) other_ptr[k] = __shfl_xor_sync(0xffffffff, coeff_ptr[k], adj_bit);
-        coeff = ((offset & adj_bit) == 0) ? (coeff + other) : (other - coeff) * omegas[idx << round];
-    }
-
-    out[batch_id * batch_size + offset] = coeff;
+    dst[o0] = lower;
+    dst[o1] = upper;
 }

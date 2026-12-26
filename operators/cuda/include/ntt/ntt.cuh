@@ -9,10 +9,8 @@
 #include <thrust/transform.h>
 #include <thrust/execution_policy.h>
 
-#define NTT_BLK_SIZ 1024
-
 template <typename FieldT>
-__global__ void power_computing(FieldT *arr, size_t len) 
+__global__ void power_computing(FieldT *arr, size_t len)
 {
     arr[0] = FieldT::one();
     FieldT fact = arr[1];
@@ -38,6 +36,39 @@ class NTTContext {
         arena.register_alloc(ioset_power_table, scale);
         arena.register_alloc(buffer, scale);
         arena.commit("NTTContext");
+    }
+
+    void stockham_ntt(FieldT *poly, bool inverse, bool coset)
+    {
+        const FieldT *roots = inverse ? imega_power_table : omega_power_table;
+        const FieldT *factors = inverse ? ioset_power_table : coset_power_table;
+        const FieldT *normalizer = inverse ? scale_inverse : nullptr;
+        const unsigned log_size = log2_floor(scale);
+        const unsigned grid = (scale / 2) / 128;
+        FieldT *src = poly;
+        FieldT *dst = buffer;
+        unsigned remaining = log_size;
+        for (unsigned pass = 0; pass < 4; pass++) {
+            const unsigned rounds = remaining / (4 - pass);
+            remaining -= rounds;
+            if (rounds == 5)
+                stockham_stage<5><<<grid, 128>>>(
+                    src, dst, roots, log_size, remaining,
+                    coset ? factors : nullptr, pass == 3 ? normalizer : nullptr,
+                    pass == 0 && coset && !inverse,
+                    pass == 3 && coset && inverse);
+            else
+                stockham_stage<6><<<grid, 128>>>(
+                    src, dst, roots, log_size, remaining,
+                    coset ? factors : nullptr, pass == 3 ? normalizer : nullptr,
+                    pass == 0 && coset && !inverse,
+                    pass == 3 && coset && inverse);
+            FieldT *tmp = src;
+            src = dst;
+            dst = tmp;
+        }
+        CUDA_CHECK(cudaDeviceSynchronize());
+        CUDA_CHECK(cudaGetLastError());
     }
 
     void initialize_scale_inverse()
@@ -109,77 +140,48 @@ public:
 
     void ntt(FieldT *poly, bool inverse = false) 
     {
-        // auto butterfly_transformation = [] __device__ (FieldT *poly, FieldT *omegas, uint32_t round, uint32_t adjoint_bit) {
-        //     uint32_t i = threadIdx.x + blockIdx.x * blockDim.x;
-            
-        //     uint32_t current_index = i & (adjoint_bit - 1);
-        //     uint32_t self_index = ((i - current_index) << 1) | current_index;
-        //     uint32_t adjo_index = self_index | adjoint_bit;
-        //     FieldT self = poly[self_index], adjo = poly[adjo_index];
-
-        //     poly[self_index] = self + adjo;
-        //     poly[adjo_index] = (self - adjo) * omegas[current_index << round];
-        // };
-
-        // uint32_t round, adjoint_bit;
-        FieldT *omegas = inverse ? imega_power_table : omega_power_table;
-        if (scale < size_t(1) << 20) {
-            constexpr size_t block = 256;
-            const uint32_t rounds = log2_floor(scale);
-            bit_reverse_copy<<<ceil_div(scale, block), block>>>(poly, buffer, rounds, scale);
-            FieldT *source = buffer;
-            FieldT *destination = poly;
-            for (size_t span = 2; span <= scale; span <<= 1) {
-                radix2_ntt_stage<<<ceil_div(scale / 2, block), block>>>(
-                    source, destination, omegas, scale, span);
-                FieldT *temporary = source;
-                source = destination;
-                destination = temporary;
-            }
-            if (source != poly)
-                CUDA_CHECK(cudaMemcpy(poly, source, scale * sizeof(FieldT), cudaMemcpyDeviceToDevice));
-            if (inverse) {
-                kernel<<<ceil_div(scale, block), block>>>([=] __device__ (FieldT *values, FieldT *factor, size_t count) {
-                    const size_t i = threadIdx.x + blockIdx.x * blockDim.x;
-                    if (i < count) values[i] *= factor[0];
-                }, poly, scale_inverse, scale);
-            }
-            CUDA_CHECK(cudaDeviceSynchronize());
-            CUDA_CHECK(cudaGetLastError());
+        if (scale >= (size_t(1) << 20) && scale <= (size_t(1) << 24)) {
+            stockham_ntt(poly, inverse, false);
             return;
         }
-        // for (round = 0, adjoint_bit = scale / 2; adjoint_bit > 0; round ++, adjoint_bit >>= 1)
-        //     kernel<<<scale / 2048, 1024>>>(butterfly_transformation, poly, omegas, round, adjoint_bit);
-
-        size_t last_batch_siz = scale / (NTT_BLK_SIZ * NTT_BLK_SIZ);
-        size_t last_blk_siz = std::max(last_batch_siz, size_t(32));
-        onchip_butterfly_transformation_1<<<scale / NTT_BLK_SIZ, NTT_BLK_SIZ>>>(poly, buffer, omegas, scale);
-        onchip_butterfly_transformation_2<<<scale / NTT_BLK_SIZ, NTT_BLK_SIZ>>>(buffer, poly, omegas, scale);
-        onchip_butterfly_transformation_3<<<scale / last_blk_siz, last_blk_siz, last_blk_siz * sizeof(FieldT)>>>(poly, buffer, omegas, scale, last_batch_siz);
-        
-        kernel<<<scale / NTT_BLK_SIZ, NTT_BLK_SIZ>>>([] __device__ (FieldT *in, FieldT *out, uint32_t round) {
-            uint32_t i = threadIdx.x + blockIdx.x * blockDim.x;
-            uint32_t j = bit_rev(i, round);
-            out[j] = in[i];
-        }, buffer, poly, log2_floor(scale));
-        if (inverse) {
-            kernel<<<scale / NTT_BLK_SIZ, NTT_BLK_SIZ>>>([=] __device__ (FieldT *poly, FieldT *factor) {
-                uint32_t i = threadIdx.x + blockIdx.x * blockDim.x;
-                poly[i] *= factor[0];
-            }, poly, scale_inverse);
+        FieldT *omegas = inverse ? imega_power_table : omega_power_table;
+        constexpr size_t block = 256;
+        FieldT *src = poly;
+        FieldT *dst = buffer;
+        for (size_t L = 1; L < scale; L <<= 1) {
+            stockham_round<<<ceil_div(scale / 2, block), block>>>(
+                src, dst, omegas, scale, L);
+            FieldT *tmp = src;
+            src = dst;
+            dst = tmp;
         }
-
-        cudaDeviceSynchronize();
+        if (src != poly)
+            CUDA_CHECK(cudaMemcpy(poly, src, scale * sizeof(FieldT), cudaMemcpyDeviceToDevice));
+        if (inverse) {
+            kernel<<<ceil_div(scale, block), block>>>([=] __device__ (FieldT *values, FieldT *factor, size_t count) {
+                const size_t i = threadIdx.x + blockIdx.x * blockDim.x;
+                if (i < count) values[i] *= factor[0];
+            }, poly, scale_inverse, scale);
+        }
+        CUDA_CHECK(cudaDeviceSynchronize());
         CUDA_CHECK(cudaGetLastError());
     }
 
     void intt(FieldT *poly) { ntt(poly, true); }
 
     void coset_ntt(FieldT *poly) {
+        if (scale >= (size_t(1) << 20) && scale <= (size_t(1) << 24)) {
+            stockham_ntt(poly, false, true);
+            return;
+        }
         thrust::transform(thrust::device, poly, poly + scale, coset_power_table, poly, [] __device__ (FieldT a, FieldT b) { return a * b; });
         ntt(poly);
     }
     void coset_intt(FieldT *poly) {
+        if (scale >= (size_t(1) << 20) && scale <= (size_t(1) << 24)) {
+            stockham_ntt(poly, true, true);
+            return;
+        }
         intt(poly);
         thrust::transform(thrust::device, poly, poly + scale, ioset_power_table, poly, [] __device__ (FieldT a, FieldT b) { return a * b; });
     }

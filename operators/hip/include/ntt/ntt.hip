@@ -41,6 +41,41 @@ class NTTContext {
         arena.commit("DCU NTTContext");
     }
 
+    void stockham_ntt(FieldT *polynomial, bool inverse, bool coset)
+    {
+        const FieldT *roots = inverse ? inverse_omega_power_table : omega_power_table;
+        const FieldT *factors = inverse ? inverse_coset_power_table : coset_power_table;
+        const FieldT *normalizer = inverse ? scale_inverse : nullptr;
+        const unsigned log_size = static_cast<unsigned>(log2_floor(scale));
+        const unsigned grid = static_cast<unsigned>((scale / 2) / 128);
+        FieldT *src = polynomial;
+        FieldT *dst = buffer;
+        unsigned remaining = log_size;
+        for (unsigned pass = 0; pass < 4; pass++) {
+            const unsigned rounds = remaining / (4 - pass);
+            remaining -= rounds;
+            if (rounds == 5)
+                stockham_stage<5><<<grid, 128>>>(
+                    src, dst, roots, log_size, remaining,
+                    coset ? factors : nullptr,
+                    pass == 3 ? normalizer : nullptr,
+                    pass == 0 && coset && !inverse,
+                    pass == 3 && coset && inverse);
+            else
+                stockham_stage<6><<<grid, 128>>>(
+                    src, dst, roots, log_size, remaining,
+                    coset ? factors : nullptr,
+                    pass == 3 ? normalizer : nullptr,
+                    pass == 0 && coset && !inverse,
+                    pass == 3 && coset && inverse);
+            FieldT *tmp = src;
+            src = dst;
+            dst = tmp;
+        }
+        HIP_CHECK(hipDeviceSynchronize());
+        HIP_CHECK(hipGetLastError());
+    }
+
     void initialize_scale_inverse()
     {
         HostFT inverse = HostFT(static_cast<long>(scale)).inverse();
@@ -106,23 +141,23 @@ public:
 
     void ntt(FieldT *polynomial, bool inverse = false)
     {
-        const uint32_t rounds = static_cast<uint32_t>(log2_floor(scale));
-        FieldT *omegas = inverse ? inverse_omega_power_table : omega_power_table;
-
-        constexpr size_t block = 256;
-        bit_reverse_copy<<<ceil_div(scale, block), block>>>(
-            polynomial, buffer, rounds, scale);
-        FieldT *source = buffer;
-        FieldT *destination = polynomial;
-        for (size_t span = 2; span <= scale; span <<= 1) {
-            radix2_ntt_stage<<<ceil_div(scale / 2, block), block>>>(
-                source, destination, omegas, scale, span);
-            FieldT *temporary = source;
-            source = destination;
-            destination = temporary;
+        if (scale >= (size_t(1) << 20) && scale <= (size_t(1) << 24)) {
+            stockham_ntt(polynomial, inverse, false);
+            return;
         }
-        if (source != polynomial)
-            HIP_CHECK(hipMemcpy(polynomial, source, scale * sizeof(FieldT),
+        FieldT *omegas = inverse ? inverse_omega_power_table : omega_power_table;
+        constexpr size_t block = 256;
+        FieldT *src = polynomial;
+        FieldT *dst = buffer;
+        for (size_t L = 1; L < scale; L <<= 1) {
+            stockham_round<<<ceil_div(scale / 2, block), block>>>(
+                src, dst, omegas, scale, L);
+            FieldT *tmp = src;
+            src = dst;
+            dst = tmp;
+        }
+        if (src != polynomial)
+            HIP_CHECK(hipMemcpy(polynomial, src, scale * sizeof(FieldT),
                                 hipMemcpyDeviceToDevice));
         if (inverse)
             multiply_constant_kernel<<<ceil_div(scale, block), block>>>(
@@ -134,6 +169,10 @@ public:
     void intt(FieldT *polynomial) { ntt(polynomial, true); }
     void coset_ntt(FieldT *polynomial)
     {
+        if (scale >= (size_t(1) << 20) && scale <= (size_t(1) << 24)) {
+            stockham_ntt(polynomial, false, true);
+            return;
+        }
         constexpr size_t block = 256;
         multiply_table_kernel<<<ceil_div(scale, block), block>>>(
             polynomial, coset_power_table, scale);
@@ -141,6 +180,10 @@ public:
     }
     void coset_intt(FieldT *polynomial)
     {
+        if (scale >= (size_t(1) << 20) && scale <= (size_t(1) << 24)) {
+            stockham_ntt(polynomial, true, true);
+            return;
+        }
         intt(polynomial);
         constexpr size_t block = 256;
         multiply_table_kernel<<<ceil_div(scale, block), block>>>(

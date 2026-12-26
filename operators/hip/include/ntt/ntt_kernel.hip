@@ -1,130 +1,103 @@
 #pragma once
 
-#include "ntt/ntt_common.hip"
-
-constexpr size_t DCU_NTT_BLOCK_SIZE = 1024;
+#include <cstddef>
+#include <cstdint>
+#include <hip/hip_runtime.h>
 
 template <typename FieldT>
-__global__ void bit_reverse_copy(
-    const FieldT *input, FieldT *output, uint32_t rounds, size_t count)
+__global__ void stockham_round(const FieldT *src, FieldT *dst,
+                               const FieldT *omegas, size_t scale, size_t L)
 {
-    const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count) output[bit_rev(i, rounds)] = input[i];
+    const size_t b = threadIdx.x + blockIdx.x * blockDim.x;
+    if (b >= scale / 2) return;
+    const size_t p = b / L;
+    const size_t q = b % L;
+    const FieldT u = src[b];
+    const FieldT v = src[b + scale / 2] * omegas[q * (scale / (2 * L))];
+    dst[p * 2 * L + q] = u + v;
+    dst[p * 2 * L + q + L] = u - v;
 }
 
-template <typename FieldT>
-__global__ void radix2_ntt_stage(
-    const FieldT *input, FieldT *output, const FieldT *omegas,
-    size_t count, size_t span)
+// DCU has no CUDA-style warp shuffle, so every Stockham exchange goes through
+// shared memory. Double-buffering keeps one __syncthreads per radix stage.
+template <unsigned Rounds, typename FieldT>
+__global__ __launch_bounds__(128)
+void stockham_stage(const FieldT *src, FieldT *dst, const FieldT *roots,
+                    unsigned log_size, unsigned batch_bits,
+                    const FieldT *factors, const FieldT *normalizer,
+                    bool apply_before, bool apply_after)
 {
-    const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= count / 2) return;
-    const size_t half = span / 2;
-    const size_t group = i / half;
-    const size_t offset = i % half;
-    const size_t left = group * span + offset;
-    const FieldT u = input[left];
-    const FieldT v = input[left + half] * omegas[offset * (count / span)];
-    output[left] = u + v;
-    output[left + half] = u - v;
-}
+    constexpr unsigned field_words = sizeof(FieldT) / sizeof(uint32_t);
+    constexpr unsigned radix = 1u << Rounds;
+    __shared__ uint32_t exchange_buffer[2][field_words][128];
 
-// These three kernels are the HIP counterpart of the CUDA on-chip NTT path.
-// CUDA uses warp shuffles for the final five butterfly levels. DCU keeps the
-// same decomposition and indexing, but exchanges every level through LDS so
-// the implementation has no dependency on wavefront-local shuffle semantics.
-template <typename FieldT>
-__global__ __launch_bounds__(DCU_NTT_BLOCK_SIZE)
-void dcu_onchip_butterfly_transformation_1(
-    const FieldT *input, FieldT *output, const FieldT *omegas, size_t count)
-{
-    uint32_t round = 0;
-    const size_t offset = threadIdx.x;
-    const size_t batch = blockIdx.x;
-    size_t index = offset * gridDim.x + batch;
-    size_t remaining = count;
+    const unsigned b =
+        (blockIdx.x * (128 / radix) + threadIdx.x / radix) * 2
+        + threadIdx.x % 2;
+    const unsigned shuffle_idx = (threadIdx.x % radix) / 2;
+    const unsigned stride = 1u << (log_size - Rounds);
+    const unsigned batch_idx = b & ((1u << batch_bits) - 1);
+    const unsigned inner_idx = b >> batch_bits;
+    const unsigned rev_shuffle_idx = __brev(shuffle_idx << 1) >> (32 - Rounds);
+    const unsigned i0 = ((inner_idx * radix + rev_shuffle_idx) << batch_bits)
+                      | batch_idx;
+    const unsigned i1 = i0 + ((radix / 2) << batch_bits);
 
-    __shared__ FieldT shared[DCU_NTT_BLOCK_SIZE];
-    FieldT coefficient = input[index];
-
-    for (uint32_t adjacent = DCU_NTT_BLOCK_SIZE >> 1;
-         adjacent != 0; adjacent >>= 1, ++round) {
-        shared[offset] = coefficient;
-        __syncthreads();
-
-        index &= ~(remaining >>= 1);
-        const FieldT other = shared[offset ^ adjacent];
-        coefficient = (offset & adjacent) == 0
-            ? coefficient + other
-            : (other - coefficient) * omegas[index << round];
-        __syncthreads();
+    FieldT lower = src[i0];
+    FieldT upper = src[i1];
+    if (apply_before) {
+        lower *= factors[i0];
+        upper *= factors[i1];
     }
 
-    output[batch * DCU_NTT_BLOCK_SIZE + offset] = coefficient;
-}
+    const unsigned first_exponent = inner_idx << batch_bits;
+    unsigned exponent = first_exponent << (Rounds - 1);
+    if (exponent != 0) upper *= roots[exponent];
+    FieldT a = lower;
+    lower = a + upper;
+    upper = a - upper;
 
-template <typename FieldT>
-__global__ __launch_bounds__(DCU_NTT_BLOCK_SIZE)
-void dcu_onchip_butterfly_transformation_2(
-    const FieldT *input, FieldT *output, const FieldT *omegas, size_t count)
-{
-    uint32_t round = 10;
-    const size_t offset = threadIdx.x;
-    const size_t batch = blockIdx.x;
-    size_t index = offset * gridDim.x + batch;
-    size_t remaining = count >> 10;
+    #pragma unroll
+    for (unsigned round = 1; round < Rounds; ++round) {
+        const unsigned half = 1u << round;
+        const unsigned shuffle_bit = half >> 1;
+        const unsigned shuffle_mask = shuffle_bit * 2;
+        const bool shuffle_lower = (shuffle_idx & shuffle_bit) == 0;
+        FieldT neighbor = FieldT::csel(upper, lower, shuffle_lower);
 
-    __shared__ FieldT shared[DCU_NTT_BLOCK_SIZE];
-    FieldT coefficient = input[index];
-    index >>= 10;
-
-    for (uint32_t adjacent = DCU_NTT_BLOCK_SIZE >> 1;
-         adjacent != 0; adjacent >>= 1, ++round) {
-        shared[offset] = coefficient;
+        const unsigned buffer_idx = round & 1u;
+        #pragma unroll
+        for (unsigned limb = 0; limb < field_words; ++limb)
+            exchange_buffer[buffer_idx][limb][threadIdx.x] = neighbor[limb];
         __syncthreads();
+        #pragma unroll
+        for (unsigned limb = 0; limb < field_words; ++limb)
+            neighbor[limb] =
+                exchange_buffer[buffer_idx][limb][threadIdx.x ^ shuffle_mask];
 
-        index &= ~(remaining >>= 1);
-        const FieldT other = shared[offset ^ adjacent];
-        coefficient = (offset & adjacent) == 0
-            ? coefficient + other
-            : (other - coefficient) * omegas[index << round];
-        __syncthreads();
+        lower = FieldT::csel(lower, neighbor, shuffle_lower);
+        upper = FieldT::csel(neighbor, upper, shuffle_lower);
+
+        exponent = (first_exponent + (shuffle_idx & (half - 1)) * stride)
+                   << (Rounds - 1 - round);
+        if (exponent != 0) upper *= roots[exponent];
+        a = lower;
+        lower = a + upper;
+        upper = a - upper;
     }
 
-    output[batch * DCU_NTT_BLOCK_SIZE + offset] = coefficient;
-}
-
-template <typename FieldT>
-__global__ __launch_bounds__(DCU_NTT_BLOCK_SIZE)
-void dcu_onchip_butterfly_transformation_3(
-    const FieldT *input, FieldT *output, const FieldT *omegas,
-    size_t count, size_t batch_size)
-{
-    uint32_t round = 20;
-    const size_t thread = blockIdx.x * blockDim.x + threadIdx.x;
-    const size_t offset = thread % batch_size;
-    const size_t batch = thread / batch_size;
-    size_t index = offset * (count / batch_size) + batch;
-    size_t remaining = count >> 20;
-
-    extern __shared__ FieldT shared[];
-    FieldT coefficient = input[index];
-    index >>= 20;
-
-    for (size_t adjacent = batch_size >> 1;
-         adjacent != 0; adjacent >>= 1, ++round) {
-        shared[threadIdx.x] = coefficient;
-        __syncthreads();
-
-        index &= ~(remaining >>= 1);
-        const FieldT other = shared[threadIdx.x ^ adjacent];
-        coefficient = (offset & adjacent) == 0
-            ? coefficient + other
-            : (other - coefficient) * omegas[index << round];
-        __syncthreads();
+    const unsigned o0 = b + shuffle_idx * stride;
+    const unsigned o1 = o0 + (radix / 2) * stride;
+    if (normalizer) {
+        lower *= normalizer[0];
+        upper *= normalizer[0];
     }
-
-    output[batch * batch_size + offset] = coefficient;
+    if (apply_after) {
+        lower *= factors[o0];
+        upper *= factors[o1];
+    }
+    dst[o0] = lower;
+    dst[o1] = upper;
 }
 
 template <typename FieldT>
