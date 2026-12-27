@@ -13,7 +13,7 @@ template<typename AffT, typename XYZZT>
 __global__ __launch_bounds__(GA_BLK_SIZ, IBA_BLK_PER_SM) void intra_bucket_accumulation(
     uint32_t *bucket_off, uint32_t *indices, AffT *points, XYZZT *bucket_sum_WWR,
     uint32_t buckets_count, uint32_t windows_count, uint32_t scale,
-    uint32_t lo_windows_count,
+    uint32_t last_window_buckets_count, uint32_t lo_windows_count,
     uint32_t *g_task_id
 ) {
     uint32_t lo_window_id = blockIdx.y;
@@ -38,7 +38,8 @@ __global__ __launch_bounds__(GA_BLK_SIZ, IBA_BLK_PER_SM) void intra_bucket_accum
         XYZZT acc; acc.inf();
         AffT *ptr = points;
 
-        for (uint32_t window_id = lo_window_id; window_id < windows_count; window_id += lo_windows_count, ptr += scale) {
+        uint32_t cur_windows_count = windows_count - (bucket_id >= last_window_buckets_count - 1);
+        for (uint32_t window_id = lo_window_id; window_id < cur_windows_count; window_id += lo_windows_count, ptr += scale) {
             uint32_t start = bucket_off[window_id * buckets_count + bucket_id];
             uint32_t end = bucket_off[window_id * buckets_count + bucket_id + 1];
             

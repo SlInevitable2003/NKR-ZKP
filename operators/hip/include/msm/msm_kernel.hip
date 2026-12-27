@@ -14,7 +14,7 @@ void dcu_intra_bucket_accumulation(
     const uint32_t *bucket_offsets, const uint32_t *indices,
     const AffT *points, XYZZT *bucket_sums_per_lane,
     uint32_t buckets_count, uint32_t windows_count, uint32_t scale,
-    uint32_t low_windows_count,
+    uint32_t last_window_buckets_count, uint32_t low_windows_count,
     uint32_t *g_task_id)
 {
     const uint32_t low_window = blockIdx.y;
@@ -36,7 +36,9 @@ void dcu_intra_bucket_accumulation(
             XYZZT sum;
             sum.inf();
             const AffT *window_points = points;
-            for (uint32_t window = low_window; window < windows_count;
+            const uint32_t current_windows_count =
+                windows_count - (bucket >= last_window_buckets_count - 1);
+            for (uint32_t window = low_window; window < current_windows_count;
                  window += low_windows_count, window_points += scale) {
                 const uint32_t start =
                     bucket_offsets[window * buckets_count + bucket];
