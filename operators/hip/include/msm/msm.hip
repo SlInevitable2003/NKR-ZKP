@@ -16,16 +16,15 @@
 template <typename FieldT, typename AffT, typename ProjT, typename XYZZT,
           typename HostFT, typename HostPT, size_t elastic = 2>
 class MSMContext {
-    static constexpr bool isolate_top_window = !std::is_same_v<FieldT, alt_bn128::fr_t>;
+    static_assert(std::is_same_v<FieldT, alt_bn128::fr_t> &&
+                  (std::is_same_v<ProjT, alt_bn128::g1_t> || std::is_same_v<ProjT, alt_bn128::g2_t>),
+                  "MSMContext only supports BN254 G1 and G2");
 
     AffT *bases = nullptr;
     XYZZT *bucket_sums_per_lane = nullptr;
     XYZZT *bucket_sums = nullptr;
     ProjT *window_sums = nullptr;
     uint32_t *g_task_id = nullptr;
-    XYZZT *top_bucket_sum_WWR = nullptr;
-    XYZZT *top_buckets_sum = nullptr;
-    uint32_t *top_g_task_id = nullptr;
     TypedGpuArena arena;
     int compute_units = 1;
 
@@ -36,8 +35,6 @@ public:
     size_t windows_count, buckets_count;
     size_t lo_windows_count;
     size_t last_window_buckets_count;
-    size_t top_virtual_buckets = 0;
-    size_t top_sub_buckets = 1;
 
     MSMContext(size_t scale, size_t window_bits, bool signed_windows = true)
         : scale(scale), window_bits(window_bits), signed_windows(signed_windows),
@@ -51,14 +48,6 @@ public:
         size_t last_window_bits = effective_bits - (windows_count - 1) * window_bits;
         last_window_buckets_count = (1 << (last_window_bits - signed_windows)) + signed_windows;
 
-        if constexpr (isolate_top_window) {
-            size_t full_window_buckets = buckets_count - 1;
-            size_t top_buckets = last_window_buckets_count - 1;
-            top_sub_buckets = (top_buckets && full_window_buckets % top_buckets == 0)
-                            ? full_window_buckets / top_buckets : 1;
-            top_virtual_buckets = top_buckets * top_sub_buckets;
-        }
-
         arena.register_alloc(bases, elastic * scale);
         arena.register_alloc(bucket_sums_per_lane,
                              lo_windows_count * buckets_count * 32);
@@ -66,11 +55,6 @@ public:
                              lo_windows_count * buckets_count);
         arena.register_alloc(window_sums, lo_windows_count);
         arena.register_alloc(g_task_id, lo_windows_count);
-        if constexpr (isolate_top_window) {
-            arena.register_alloc(top_bucket_sum_WWR, (top_virtual_buckets + 1) * 32);
-            arena.register_alloc(top_buckets_sum, top_virtual_buckets + 1);
-            arena.register_alloc(top_g_task_id, 1);
-        }
         arena.commit("DCU MSMContext");
 
         int device = 0;
@@ -125,9 +109,9 @@ public:
                 bkt_ctx.indices_as_vals,
                 bases, bucket_sums_per_lane,
                 static_cast<uint32_t>(buckets_count),
-                static_cast<uint32_t>(windows_count - isolate_top_window),
+                static_cast<uint32_t>(windows_count),
                 static_cast<uint32_t>(scale),
-                static_cast<uint32_t>(isolate_top_window ? buckets_count : last_window_buckets_count),
+                static_cast<uint32_t>(last_window_buckets_count),
                 static_cast<uint32_t>(lo_windows_count),
                 g_task_id);
         HIP_CHECK(hipGetLastError());
@@ -145,42 +129,7 @@ public:
         dcu_msm_bucket_reduce<ProjT, XYZZT, reduction_block>
             <<<lo_windows_count, reduction_block, 0, stream>>>(
                 bucket_sums, window_sums,
-                static_cast<uint32_t>(buckets_count),
-                static_cast<uint32_t>(buckets_count), 1, false);
-
-        if constexpr (isolate_top_window) {
-            size_t top_window = windows_count - 1;
-            size_t top_group = top_window % lo_windows_count;
-            size_t top_copy = top_window / lo_windows_count;
-
-            HIP_CHECK(hipMemsetAsync(top_g_task_id, 0, sizeof(uint32_t), stream));
-            dim3 top_grid(accumulation_blocks, 1);
-            dcu_top_intra_bucket_accumulation<AffT, XYZZT>
-                <<<top_grid, DCU_MSM_BLOCK_SIZE, 0, stream>>>(
-                    bkt_ctx.buckets_off + top_window * buckets_count,
-                    bkt_ctx.indices_as_vals + top_window * scale,
-                    bases + top_copy * scale,
-                    top_bucket_sum_WWR,
-                    static_cast<uint32_t>(top_virtual_buckets),
-                    static_cast<uint32_t>(top_sub_buckets),
-                    top_g_task_id);
-            HIP_CHECK(hipGetLastError());
-
-            dcu_msm_lane_reduce<<<ceil_div(top_virtual_buckets, size_t{256}),
-                                  256, 0, stream>>>(
-                top_bucket_sum_WWR, top_buckets_sum,
-                static_cast<uint32_t>(top_virtual_buckets + 1), 1);
-            HIP_CHECK(hipGetLastError());
-
-            dcu_msm_bucket_reduce<ProjT, XYZZT, reduction_block>
-                <<<1, reduction_block, 0, stream>>>(
-                    top_buckets_sum, window_sums + top_group,
-                    static_cast<uint32_t>(last_window_buckets_count),
-                    static_cast<uint32_t>(top_virtual_buckets + 1),
-                    static_cast<uint32_t>(top_sub_buckets), true);
-            HIP_CHECK(hipGetLastError());
-        }
-
+                static_cast<uint32_t>(buckets_count));
         HIP_CHECK(hipStreamSynchronize(stream));
         HIP_CHECK(hipGetLastError());
         HIP_CHECK(hipStreamDestroy(stream));
@@ -199,8 +148,6 @@ public:
             *result = total;
         }
     }
-
-    const ProjT* windows_sum_ptr() const { return window_sums; }
 
 private:
     static __global__ void dcu_lift_bases(

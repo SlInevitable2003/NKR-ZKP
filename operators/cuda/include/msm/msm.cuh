@@ -13,7 +13,9 @@
 template <typename FieldT, typename AffT, typename ProjT, typename XYZZT,
         typename HostFT, typename HostPT, size_t elastic = 2>
 class MSMContext {
-    static constexpr bool isolate_top_window = !std::is_same_v<FieldT, alt_bn128::fr_t>;
+    static_assert(std::is_same_v<FieldT, alt_bn128::fr_t> &&
+                  (std::is_same_v<ProjT, alt_bn128::g1_t> || std::is_same_v<ProjT, alt_bn128::g2_t>),
+                  "MSMContext only supports BN254 G1 and G2");
 
     ProjT infty;
 
@@ -24,9 +26,6 @@ class MSMContext {
     ProjT *windows_sum;
 
     uint32_t *g_task_id;
-    XYZZT *top_bucket_sum_WWR;
-    XYZZT *top_buckets_sum;
-    uint32_t *top_g_task_id;
 
     TypedGpuArena arena;
     GPUConfig gpu;
@@ -39,8 +38,6 @@ public:
     
     size_t lo_windows_count;
     size_t last_window_buckets_count;
-    size_t top_virtual_buckets = 0;
-    size_t top_sub_buckets = 1;
 
     MSMContext(size_t scale, size_t window_bits, bool signed_windows = true)
         : scale(scale), window_bits(window_bits), signed_windows(signed_windows),
@@ -51,24 +48,11 @@ public:
         size_t last_window_bits = effective_bits - (windows_count - 1) * window_bits;
         last_window_buckets_count = (1 << (last_window_bits - signed_windows)) + signed_windows;
 
-        if constexpr (isolate_top_window) {
-            size_t full_window_buckets = buckets_count - 1;
-            size_t top_buckets = last_window_buckets_count - 1;
-            top_sub_buckets = (top_buckets && full_window_buckets % top_buckets == 0)
-                            ? full_window_buckets / top_buckets : 1;
-            top_virtual_buckets = top_buckets * top_sub_buckets;
-        }
-
         arena.register_alloc(bases, elastic * scale);
         arena.register_alloc(buckets_sum_WWR, lo_windows_count * buckets_count * 32);
         arena.register_alloc(buckets_sum, lo_windows_count * buckets_count);
         arena.register_alloc(windows_sum, lo_windows_count);
         arena.register_alloc(g_task_id, lo_windows_count); // 可以共用1个g_task_id，但就这么写吧
-        if constexpr (isolate_top_window) {
-            arena.register_alloc(top_bucket_sum_WWR, (top_virtual_buckets + 1) * 32);
-            arena.register_alloc(top_buckets_sum, top_virtual_buckets + 1);
-            arena.register_alloc(top_g_task_id, 1);
-        }
         arena.commit("MSMContext");
 
         cudaDeviceSynchronize();
@@ -121,8 +105,8 @@ public:
         dim3 intra_grid(gpu.sm_count * IBA_BLK_PER_SM, lo_windows_count);
         (intra_bucket_accumulation<AffT, XYZZT>)<<<intra_grid, GA_BLK_SIZ, 0, stream>>>(
             bkt_ctx.buckets_off, bkt_ctx.indices_as_vals, bases, buckets_sum_WWR,
-            buckets_count, windows_count - isolate_top_window, scale,
-            isolate_top_window ? buckets_count : last_window_buckets_count, lo_windows_count,
+            buckets_count, windows_count, scale, last_window_buckets_count,
+            lo_windows_count,
             g_task_id
         );
 
@@ -131,29 +115,7 @@ public:
 
         const size_t blk_siz = GA_BLK_SIZ / XYZZT::degree;
         (bucket_reduce<ProjT, XYZZT, blk_siz>)<<<lo_windows_count, blk_siz, 0, stream>>>
-            (buckets_sum, windows_sum, buckets_count, buckets_count, 1, false);
-
-        if constexpr (isolate_top_window) {
-            size_t top_window = windows_count - 1;
-            size_t top_group = top_window % lo_windows_count;
-            size_t top_copy = top_window / lo_windows_count;
-            cudaMemsetAsync(top_g_task_id, 0, sizeof(uint32_t), stream);
-            dim3 top_grid(gpu.sm_count * IBA_BLK_PER_SM, 1);
-            (top_intra_bucket_accumulation<AffT, XYZZT>)<<<top_grid, GA_BLK_SIZ, 0, stream>>>(
-                bkt_ctx.buckets_off + top_window * buckets_count,
-                bkt_ctx.indices_as_vals + top_window * scale,
-                bases + top_copy * scale,
-                top_bucket_sum_WWR,
-                uint32_t(top_virtual_buckets),
-                uint32_t(top_sub_buckets),
-                top_g_task_id
-            );
-            warp_reduce<<<ceil_div(top_virtual_buckets, GA_BLK_SIZ), GA_BLK_SIZ, 0, stream>>>(
-                top_bucket_sum_WWR, top_buckets_sum, uint32_t(top_virtual_buckets + 1), 1);
-            (bucket_reduce<ProjT, XYZZT, blk_siz>)<<<1, blk_siz, 0, stream>>>(
-                top_buckets_sum, windows_sum + top_group, last_window_buckets_count,
-                uint32_t(top_virtual_buckets + 1), uint32_t(top_sub_buckets), true);
-        }
+            (buckets_sum, windows_sum, buckets_count);
 
         cudaStreamSynchronize(stream);
         CUDA_CHECK(cudaGetLastError());
@@ -170,6 +132,4 @@ public:
             *result = res;
         }
     }
-
-    const ProjT* windows_sum_ptr() const { return windows_sum; }
 };

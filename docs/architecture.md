@@ -27,8 +27,7 @@ MSM 默认使用有符号窗口（Booth 重编码）：`BucketContext` 与 `MSMC
 CUDA 与 HIP 的 `MSMContext` 接口保持一致；`MSMContext::msm()` 不隐式执行桶预处理，
 调用方需先调用 `BucketContext::process()`。HIP 的桶任务通过原子操作动态领取，领取
 结果经共享内存在块内广播，不依赖 warp shuffle。
-MSM 将最高窗口从主窗口循环中隔离；若最高窗口桶数是普通窗口桶数的约数，则按子桶
-切分并在归约时合并。
+BN254 的最高窗口与普通窗口一起累加，桶编号超出最高窗口有效范围时跳过该窗口。
 
 以下操作属于公共算子层：
 
