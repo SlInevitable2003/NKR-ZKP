@@ -128,9 +128,7 @@ public:
         const std::size_t public_inputs = circuit.public_inputs;
         {
             ProfileScope stage("groth16.cuda.setup.generate_queries");
-            CUDA_CHECK(cudaMemset(layout.t_powers, 0, rows * sizeof(fr_t)));
-            CUDA_CHECK(cudaMemcpy(layout.t_powers + 1, &t, sizeof(fr_t), cudaMemcpyHostToDevice));
-            power_table_kernel<<<1, 1>>>(layout.t_powers, rows);
+            fill_powers(layout.t_powers, rows, t);
             layout.qap.compute_lagrange();
 
             const std::size_t block = 256;

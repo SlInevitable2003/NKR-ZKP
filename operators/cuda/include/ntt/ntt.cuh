@@ -10,13 +10,6 @@
 #include <thrust/transform.h>
 #include <thrust/execution_policy.h>
 
-template <typename FieldT>
-__global__ void initialize_power_table_kernel(FieldT *table, size_t count, FieldT base)
-{
-    const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count) table[i] = i == 0 ? FieldT::one() : base;
-}
-
 template<typename FieldT, typename HostFT>
 class NTTContext {
     size_t scale;
@@ -90,21 +83,12 @@ public:
         initialize_scale_inverse();
 
         mgpu::CuScanContext<FieldT> scan(scale + 1);
-        const FieldT one = device_value<FieldT>(HostFT::one());
-        auto fill_powers = [&](FieldT *table, size_t count, const HostFT &base) {
-            constexpr size_t block = 256;
-            initialize_power_table_kernel<<<ceil_div(count, block), block>>>(
-                table, count, device_value<FieldT>(base));
-            CUDA_CHECK(cudaGetLastError());
-            scan.inclusive(table, table, count, FieldMultiply<FieldT>{}, one);
-        };
-
-        fill_powers(omega_power_table, scale, omega);
-        fill_powers(coset_power_table, scale + 1, coset);
+        fill_powers(omega_power_table, scale, omega, scan);
+        fill_powers(coset_power_table, scale + 1, coset, scan);
         omega.invert();
         coset.invert();
-        fill_powers(imega_power_table, scale, omega);
-        fill_powers(ioset_power_table, scale, coset);
+        fill_powers(imega_power_table, scale, omega, scan);
+        fill_powers(ioset_power_table, scale, coset, scan);
 
         CUDA_CHECK(cudaDeviceSynchronize());
     }

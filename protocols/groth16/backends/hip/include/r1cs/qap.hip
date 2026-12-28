@@ -35,11 +35,8 @@ public:
         arena.register_alloc(lagrange_values, count);
         arena.register_alloc(parameters, 2);
         arena.commit("DCU QAPContext");
-        HIP_CHECK(hipMemcpy(omega_powers + 1, &omega, sizeof(FieldT),
-                            hipMemcpyHostToDevice));
-        power_table_kernel<<<1, 1>>>(omega_powers, count);
+        fill_powers(omega_powers, count, omega);
         HIP_CHECK(hipDeviceSynchronize());
-        HIP_CHECK(hipGetLastError());
     }
 
     void prepare(HostFT t, HostFT z_t)

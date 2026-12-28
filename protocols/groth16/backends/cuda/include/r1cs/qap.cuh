@@ -1,16 +1,9 @@
 #pragma once
 #include "fields/alt_bn128-fp2.cuh"
+#include "polynomial/polynomial.cuh"
 #include "utils/arena.cuh"
 #include "utils/arith.cuh"
 #include "utils/cuda_check.cuh"
-
-template <typename FieldT>
-__global__ void power_table_kernel(FieldT *table, size_t len)
-{
-    table[0] = FieldT::one();
-    FieldT fact = table[1];
-    for (size_t i = 2; i < len; i++) table[i] = table[i - 1] * fact;
-}
 
 template <typename FieldT>
 __global__ void lagrange_polynomial_kernel(const FieldT *omega_powers, const FieldT *params, FieldT *l, size_t m)
@@ -44,11 +37,8 @@ public:
         arena.register_alloc(params, 2);
         arena.commit("QAPContext");
 
-        cudaMemcpy(omega_powers + 1, &omega, sizeof(FieldT), cudaMemcpyHostToDevice);
-        power_table_kernel<<<1, 1>>>(omega_powers, m);
-
-        cudaDeviceSynchronize();
-        CUDA_CHECK(cudaGetLastError());
+        fill_powers(omega_powers, m, omega);
+        CUDA_CHECK(cudaDeviceSynchronize());
     }
 
     void prepare(HostFT t, HostFT Zt)

@@ -36,6 +36,32 @@ struct FieldMultiply {
 };
 
 template <typename FieldT>
+__global__ void initialize_power_table_kernel(FieldT *table, size_t count, FieldT base)
+{
+    const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) table[i] = i == 0 ? FieldT::one() : base;
+}
+
+template <typename FieldT, typename HostFT>
+void fill_powers(FieldT *table, size_t count, const HostFT &base,
+                 mgpu::CuScanContext<FieldT> &scan)
+{
+    constexpr size_t block = 256;
+    initialize_power_table_kernel<<<ceil_div(count, block), block>>>(
+        table, count, device_value<FieldT>(base));
+    CUDA_CHECK(cudaGetLastError());
+    scan.inclusive(table, table, count, FieldMultiply<FieldT>{},
+                   device_value<FieldT>(HostFT::one()));
+}
+
+template <typename FieldT, typename HostFT>
+void fill_powers(FieldT *table, size_t count, const HostFT &base)
+{
+    mgpu::CuScanContext<FieldT> scan(count);
+    fill_powers(table, count, base, scan);
+}
+
+template <typename FieldT>
 __global__ void pointwise_inverse_kernel(FieldT *values, std::size_t count)
 {
     const std::size_t i = blockIdx.x * blockDim.x + threadIdx.x;

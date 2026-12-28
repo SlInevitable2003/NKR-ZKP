@@ -8,13 +8,6 @@
 #include "utils.hip"
 
 template <typename FieldT>
-__global__ void initialize_power_table_kernel(FieldT *table, size_t count, FieldT base)
-{
-    const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count) table[i] = i == 0 ? FieldT::one() : base;
-}
-
-template <typename FieldT>
 __global__ void quotient_relation_kernel(
     FieldT *a, const FieldT *b, const FieldT *c,
     const FieldT *z_inverse, size_t count)
@@ -108,21 +101,12 @@ public:
             coset ^ static_cast<unsigned long>(scale));
 
         dcu::ScanContext<FieldT> scan(scale + 1);
-        const FieldT one = device_value<FieldT>(HostFT::one());
-        auto fill_powers = [&](FieldT *table, size_t count, const HostFT &base) {
-            constexpr size_t block = 256;
-            initialize_power_table_kernel<<<ceil_div(count, block), block>>>(
-                table, count, device_value<FieldT>(base));
-            HIP_CHECK(hipGetLastError());
-            scan.inclusive(table, table, count, FieldMultiply<FieldT>{}, one);
-        };
-
-        fill_powers(omega_power_table, scale, omega);
-        fill_powers(coset_power_table, scale + 1, coset);
+        fill_powers(omega_power_table, scale, omega, scan);
+        fill_powers(coset_power_table, scale + 1, coset, scan);
         omega.invert();
         coset.invert();
-        fill_powers(inverse_omega_power_table, scale, omega);
-        fill_powers(inverse_coset_power_table, scale, coset);
+        fill_powers(inverse_omega_power_table, scale, omega, scan);
+        fill_powers(inverse_coset_power_table, scale, coset, scan);
 
         HIP_CHECK(hipDeviceSynchronize());
     }

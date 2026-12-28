@@ -152,10 +152,7 @@ public:
         const size_t public_inputs = circuit.public_inputs;
         {
             ProfileScope stage("groth16.hip.setup.generate_queries");
-            HIP_CHECK(hipMemset(layout.t_powers, 0, rows * sizeof(fr_t)));
-            HIP_CHECK(hipMemcpy(layout.t_powers + 1, &t, sizeof(fr_t),
-                                hipMemcpyHostToDevice));
-            power_table_kernel<<<1, 1>>>(layout.t_powers, rows);
+            fill_powers(layout.t_powers, rows, t);
             layout.qap.compute_lagrange();
 
             constexpr size_t block = 256;

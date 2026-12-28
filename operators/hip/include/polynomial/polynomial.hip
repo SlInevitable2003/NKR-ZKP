@@ -25,12 +25,29 @@ struct FieldMultiply {
 };
 
 template <typename FieldT>
-__global__ void power_table_kernel(FieldT *table, size_t count)
+__global__ void initialize_power_table_kernel(FieldT *table, size_t count, FieldT base)
 {
-    if (blockIdx.x != 0 || threadIdx.x != 0) return;
-    table[0] = FieldT::one();
-    const FieldT factor = table[1];
-    for (size_t i = 2; i < count; ++i) table[i] = table[i - 1] * factor;
+    const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) table[i] = i == 0 ? FieldT::one() : base;
+}
+
+template <typename FieldT, typename HostFT>
+void fill_powers(FieldT *table, size_t count, const HostFT &base,
+                 dcu::ScanContext<FieldT> &scan)
+{
+    constexpr size_t block = 256;
+    initialize_power_table_kernel<<<ceil_div(count, block), block>>>(
+        table, count, device_value<FieldT>(base));
+    HIP_CHECK(hipGetLastError());
+    scan.inclusive(table, table, count, FieldMultiply<FieldT>{},
+                   device_value<FieldT>(HostFT::one()));
+}
+
+template <typename FieldT, typename HostFT>
+void fill_powers(FieldT *table, size_t count, const HostFT &base)
+{
+    dcu::ScanContext<FieldT> scan(count);
+    fill_powers(table, count, base, scan);
 }
 
 template <typename FieldT>
