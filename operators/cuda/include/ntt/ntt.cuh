@@ -1,5 +1,6 @@
 #include "fields/alt_bn128-fp2.cuh"
 #include "ntt/ntt_kernel.cuh"
+#include "polynomial/polynomial.cuh"
 #include "utils/arena.cuh"
 #include "utils/arith.cuh"
 #include "utils/cuda_check.cuh"
@@ -10,11 +11,10 @@
 #include <thrust/execution_policy.h>
 
 template <typename FieldT>
-__global__ void power_computing(FieldT *arr, size_t len)
+__global__ void initialize_power_table_kernel(FieldT *table, size_t count, FieldT base)
 {
-    arr[0] = FieldT::one();
-    FieldT fact = arr[1];
-    for (int i = 2; i < len; i++) arr[i] = arr[i - 1] * fact;
+    const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) table[i] = i == 0 ? FieldT::one() : base;
 }
 
 template<typename FieldT, typename HostFT>
@@ -88,25 +88,25 @@ public:
 
         static_assert(sizeof(HostFT) == sizeof(FieldT), "HostFT and FieldT must have the same size");
         initialize_scale_inverse();
-        CUDA_CHECK(cudaMemcpy(omega_power_table + 1, &omega, sizeof(FieldT),
-                              cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemcpy(coset_power_table + 1, &coset, sizeof(FieldT),
-                              cudaMemcpyHostToDevice));
-        
+
+        mgpu::CuScanContext<FieldT> scan(scale + 1);
+        const FieldT one = device_value<FieldT>(HostFT::one());
+        auto fill_powers = [&](FieldT *table, size_t count, const HostFT &base) {
+            constexpr size_t block = 256;
+            initialize_power_table_kernel<<<ceil_div(count, block), block>>>(
+                table, count, device_value<FieldT>(base));
+            CUDA_CHECK(cudaGetLastError());
+            scan.inclusive(table, table, count, FieldMultiply<FieldT>{}, one);
+        };
+
+        fill_powers(omega_power_table, scale, omega);
+        fill_powers(coset_power_table, scale + 1, coset);
         omega.invert();
         coset.invert();
-        CUDA_CHECK(cudaMemcpy(imega_power_table + 1, &omega, sizeof(FieldT),
-                              cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemcpy(ioset_power_table + 1, &coset, sizeof(FieldT),
-                              cudaMemcpyHostToDevice));
+        fill_powers(imega_power_table, scale, omega);
+        fill_powers(ioset_power_table, scale, coset);
 
-        power_computing<<<1, 1>>>(omega_power_table, scale);
-        power_computing<<<1, 1>>>(coset_power_table, scale + 1);
-        power_computing<<<1, 1>>>(imega_power_table, scale);
-        power_computing<<<1, 1>>>(ioset_power_table, scale);
-
-        cudaDeviceSynchronize();
-        CUDA_CHECK(cudaGetLastError());
+        CUDA_CHECK(cudaDeviceSynchronize());
     }
 
     NTTContext(size_t scale_,
