@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-HOSTS = {"gpu": "GPU", "dcu": "DCU"}
+HOSTS = {"gpu": "GPU", "dcu": "DCU", "cpu": "CPU"}
 BACKENDS = {"cuda": "GPU", "hip": "DCU"}
 PROTOCOLS = {"groth16": "Groth16", "plonk": "PLONK", "stark": "zkSTARK"}
 CIRCUIT_LABELS = {
@@ -23,13 +23,19 @@ DENSITY_ORDER = ["full", "hybrid", "sparse"]
 
 
 def load_cpu_baselines(host: str) -> list[dict] | None:
-    """读取 0 项生成的 CPU 基准结果。缺失时返回 None。"""
-    path = Path("results") / "0" / f"{host}.json"
-    if not path.exists():
-        return None
-    with path.open(encoding="utf-8") as handle:
-        data = json.load(handle)
-    return data.get("rows")
+    """读取 0 项生成的 CPU 基准结果。缺失时返回 None。
+
+    纯 CPU 主机（85 系列 CPU）生成的结果缓存在 results/0/cpu.json；GPU/DCU
+    机器上没有自己的基准时，回退使用该文件，使同一份 CPU 基线可被复用。
+    """
+    for name in (host, "cpu"):
+        path = Path("results") / "0" / f"{name}.json"
+        if not path.exists():
+            continue
+        with path.open(encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data.get("rows")
+    return None
 
 
 class Report:
@@ -244,6 +250,10 @@ class Report:
             "- 指标 3 复用上述 full 密度的 2^24 CPU 基线，在对应报告中外推至 2^30。",
             "- 指标 2.2 / 2.3 中 2^25 ~ 2^26 的 CPU 数据由 2^24 实测值外推。",
         ]
+        if self.host == "cpu":
+            lines.append(
+                "- 本结果由纯 CPU 主机生成；GPU/DCU 机器缺少自己的 0 项结果时，"
+                "会自动回退读取 results/0/cpu.json。")
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
         cache = {

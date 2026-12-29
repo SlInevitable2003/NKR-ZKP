@@ -21,7 +21,7 @@ def detect_host() -> str:
         return "gpu"
     if shutil.which("rocm-smi") or shutil.which("amd-smi"):
         return "dcu"
-    raise SystemExit("未检测到 GPU 或 DCU 设备；当前脚本只保留 GPU/DCU 测试。")
+    return "cpu"
 
 
 def run_item(item, host: str, write_md) -> None:
@@ -33,8 +33,8 @@ def run_item(item, host: str, write_md) -> None:
         cpu_baselines = load_cpu_baselines(host)
         if cpu_baselines is None:
             # 85 系列 CPU 的基准可能还没跑；这时先正常执行，CPU 列显示 "-"。
-            print(f"[warn] 未找到 CPU 基线 results/0/{host}.json；CPU 列将显示 '-'",
-                  flush=True)
+            print(f"[warn] 未找到 CPU 基线 results/0/{host}.json（或 results/0/cpu.json）；"
+                  f"CPU 列将显示 '-'", flush=True)
 
     for cmd in item.prepare:
         # 与用例命令同样的回显格式，输出直接继承到日志。
@@ -81,10 +81,17 @@ def main():
     host = detect_host()
     print(f"当前测试主机: {host.upper()}")
     while True:
-        print("选择需要测试的考核指标: (0) CPU基线 (a) 2.1 (b) 2.2 (c) 2.3 (d) 3")
+        if host == "cpu":
+            print("纯 CPU 主机只执行 0 项 CPU 基线")
+            print("选择需要测试的考核指标: (0) CPU基线")
+        else:
+            print("选择需要测试的考核指标: (0) CPU基线 (a) 2.1 (b) 2.2 (c) 2.3 (d) 3")
         choice = input()
         if choice == '0':
             run_0(host)
+        elif host == "cpu":
+            print("CPU 主机只支持 0 项 CPU 基线")
+            continue
         elif choice == 'a':
             run_2_1(host)
         elif choice == 'b':

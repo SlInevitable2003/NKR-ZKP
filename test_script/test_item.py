@@ -16,7 +16,7 @@ CIRCUITS = {
 }
 STARK_THREADS = {"cpu": 1, "cuda": 4, "hip": 3}
 # 暂时只保留加速器测试：GPU 主机跑 CUDA，DCU 主机跑 HIP。
-PLATFORMS = {"gpu": "cuda", "dcu": "hip"}
+PLATFORMS = {"gpu": "cuda", "dcu": "hip", "cpu": "cpu"}
 CHECKS = {
     "groth16": [("验证", r"Proof verification succeeded\.")],
     "plonk": [("验证", r"Proof verification succeeded\.")],
